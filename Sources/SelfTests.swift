@@ -121,5 +121,21 @@ func runInterfaceSelfTests() {
           "detects another active Tailscale tunnel while Homebrew tailscaled is stopped")
     check(conflictingTailscaleTunnel(ifconfig: incyIfconfig, selfIPs: ["100.64.0.1"], tailscaleState: "Running") == nil,
           "own Tailscale IP is not flagged as a conflict")
+    check(normalizedTailscaleVersion("1.104.7-tcbc74fe48") == "1.104.7", "strips commit suffix from tailscaled version")
+    check(normalizedTailscaleVersion("v1.106.4") == "1.106.4", "strips leading v from version")
+    let brewJSON = #"{"formulae":[{"name":"tailscale","versions":{"stable":"1.106.4"},"installed":[{"version":"1.104.7"}],"outdated":true}]}"#
+    let brewInfo = parseBrewTailscaleInfo(brewJSON)
+    check(brewInfo?.installedVersion == "1.104.7" && brewInfo?.availableVersion == "1.106.4" && brewInfo?.outdated == true,
+          "parses outdated Homebrew tailscale formula JSON")
+    var updateState = DaemonUpdateState(runningVersion: "1.104.7", installedVersion: "1.104.7", availableVersion: "1.106.4", outdated: true, brewAvailable: true)
+    check(updateState.canUpdate && updateState.menuUpdateTitle == "Update tailscaled (1.104.7 → 1.106.4)…",
+          "exposes menu update action when Homebrew tailscale is outdated")
+    updateState.installedVersion = "1.106.4"
+    updateState.outdated = false
+    check(updateState.needsDaemonRestart && updateState.canUpdate && updateState.menuUpdateTitle == "Restart tailscaled to apply v1.106.4…",
+          "detects when disk binary is newer than running tailscaled daemon")
+    updateState.runningVersion = "1.106.4"
+    check(!updateState.needsDaemonRestart && !updateState.canUpdate && updateState.menuUpdateTitle == nil,
+          "clears update action once running daemon matches installed version")
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }

@@ -35,6 +35,7 @@ final class DashboardModel: ObservableObject {
     @Published var reconnectAcrossSleep = true
     @Published var autoRepair = true
     @Published var networkHealth = "Network not checked yet"
+    @Published var daemonUpdate = DaemonUpdateState()
     @Published var startingService = false
     var onConnect: (() -> Void)?
     var onExit: ((String) -> Void)?
@@ -47,6 +48,8 @@ final class DashboardModel: ObservableObject {
     var onReconnect: (() -> Void)?
     var onAutoRepair: ((Bool) -> Void)?
     var onRepairNetwork: (() -> Void)?
+    var onCheckDaemonUpdate: (() -> Void)?
+    var onUpgradeDaemon: (() -> Void)?
 
     var running: Bool { status?.backendState == "Running" && prefs?.LoggedOut != true }
     var canConnect: Bool { !busy && ["Running", "Stopped", "NeedsLogin"].contains(status?.backendState ?? "") }
@@ -310,6 +313,22 @@ private struct DashboardView: View {
                 preference("Use Tailscale subnets", key: "accept-routes", value: model.prefs?.RouteAll == true)
                 preference("Use Tailscale DNS", key: "accept-dns", value: model.prefs?.CorpDNS == true)
                 preference("Allow incoming connections", key: "allow-incoming", value: model.prefs?.ShieldsUp == false)
+                preference("Allow local network access (with exit node)", key: "allow-lan", value: model.prefs?.ExitNodeAllowLANAccess == true)
+                Divider()
+                Text("Tailscale daemon (tailscaled)").font(.headline)
+                Text(model.daemonUpdate.summaryLine).font(.callout).textSelection(.enabled)
+                HStack(spacing: 10) {
+                    Button(model.daemonUpdate.checking ? "Checking…" : "Check for updates") {
+                        model.onCheckDaemonUpdate?()
+                    }.disabled(!model.daemonUpdate.brewAvailable || model.daemonUpdate.checking || model.daemonUpdate.updating)
+                    if model.daemonUpdate.outdated || model.daemonUpdate.needsDaemonRestart || model.daemonUpdate.updating {
+                        Button(model.daemonUpdate.actionButtonTitle) {
+                            model.onUpgradeDaemon?()
+                        }.disabled(model.busy || !model.daemonUpdate.canUpdate)
+                    }
+                }
+                Text("Upgrades Homebrew tailscale via brew (automatically using INCY / Happ local proxy if open) and restarts tailscaled. With the Tailbar wrapper installed, the daemon restarts automatically without a password prompt.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Closing this window keeps Tailbar in the menu bar. Quitting disconnects Tailscale and stops the background daemon when using the Tailbar wrapper.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
@@ -354,6 +373,8 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onReconnect: (() -> Void)? { didSet { model.onReconnect = onReconnect } }
     var onAutoRepair: ((Bool) -> Void)? { didSet { model.onAutoRepair = onAutoRepair } }
     var onRepairNetwork: (() -> Void)? { didSet { model.onRepairNetwork = onRepairNetwork } }
+    var onCheckDaemonUpdate: (() -> Void)? { didSet { model.onCheckDaemonUpdate = onCheckDaemonUpdate } }
+    var onUpgradeDaemon: (() -> Void)? { didSet { model.onUpgradeDaemon = onUpgradeDaemon } }
     var onClose: (() -> Void)?
 
     init() {
