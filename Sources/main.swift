@@ -63,6 +63,7 @@ struct TSTailnet: Decodable {
 
 struct TSStatus: Decodable {
     var backendState: String?
+    let version: String?
     let selfNode: TSSelf?
     let peer: [String: TSPeer]?
     let exitNodeStatus: TSExitNodeStatus?
@@ -73,6 +74,7 @@ struct TSStatus: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case backendState = "BackendState"
+        case version = "Version"
         case selfNode = "Self"
         case peer = "Peer"
         case exitNodeStatus = "ExitNodeStatus"
@@ -240,6 +242,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var sleepGeneration = 0
     let launchDate = Date()
     var startupRetryScheduled = false
+    var daemonUpdate = DaemonUpdateState()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -270,6 +273,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildApplicationMenu()
         startSleepWakeHandling()
         startNetworkHealthMonitor()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.checkDaemonUpdate(refreshFormula: false)
+        }
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.refresh()
@@ -316,6 +322,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 self.notifyOnChanges(newStatus: status)
                 self.currentStatus = status
+                if let ver = normalizedTailscaleVersion(status?.version) {
+                    self.daemonUpdate.runningVersion = ver
+                }
                 self.currentPrefs = prefs
                 self.currentProfiles = profiles
                 self.proxyStatus = proxy
@@ -568,6 +577,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         transport.toolTip = clientTransport.explanation
         menu.addItem(transport)
         menu.addItem(.separator())
+        if let updateTitle = daemonUpdate.menuUpdateTitle {
+            let updateItem = NSMenuItem(title: updateTitle, action: #selector(upgradeDaemon(_:)), keyEquivalent: "")
+            updateItem.target = self
+            updateItem.isEnabled = !busy && !daemonUpdate.updating && pendingReconnect == nil
+            updateItem.toolTip = "Upgrade Homebrew tailscale and restart tailscaled"
+            menu.addItem(updateItem)
+        }
         let settings = NSMenuItem(title: "Settings…", action: #selector(showSettingsWindow(_:)), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -1003,6 +1019,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let currentlyAllowed = (prefs?.ShieldsUp == false)
                 let newAllowed = !currentlyAllowed
                 runTailscale(["set", "--shields-up=\(!newAllowed)"])
+            case "allow-lan":
+                let newVal = !(prefs?.ExitNodeAllowLANAccess == true)
+                runTailscale(["set", "--exit-node-allow-lan-access=\(newVal)"])
             default:
                 break
             }

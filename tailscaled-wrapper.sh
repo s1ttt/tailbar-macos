@@ -27,11 +27,13 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 TAILSCALED=/opt/homebrew/opt/tailscale/bin/tailscaled
 TAILSCALE=/opt/homebrew/opt/tailscale/bin/tailscale
+BREW_LINK=/opt/homebrew/opt/tailscale
 SOCKET=/var/run/tailscaled.socket
 FOLLOW_APP="${TAILBAR_FOLLOW_APP:-1}"
 
 child_pid=""
 active_proxy=""
+active_target=""
 pending_proxy=""
 proxy_change_polls=0
 app_absent_polls=0
@@ -119,6 +121,10 @@ stop_child() {
   fi
 }
 
+current_binary_target() {
+  /usr/bin/readlink "$BREW_LINK" 2>/dev/null || /usr/bin/stat -f '%i:%m' "$TAILSCALED" 2>/dev/null || true
+}
+
 start_child() {
   local proxy="$1"
   if [ -n "$proxy" ]; then
@@ -132,6 +138,7 @@ start_child() {
   "$TAILSCALED" &
   child_pid=$!
   active_proxy="$proxy"
+  active_target="$(current_binary_target)"
   pending_proxy=""
   proxy_change_polls=0
   stuck_polls=0
@@ -170,6 +177,18 @@ while true; do
   proxy="$(bootstrap_proxy || true)"
 
   if [ -z "$child_pid" ] || ! kill -0 "$child_pid" 2>/dev/null; then
+    stop_child
+    start_child "$proxy"
+    sleep 5
+    continue
+  fi
+
+  # Detect Homebrew `brew upgrade tailscale` changing the /opt/homebrew/opt/tailscale
+  # symlink and restart tailscaled automatically onto the new binary (no sudo prompt).
+  bin_target="$(current_binary_target)"
+  if [ -n "$bin_target" ] && [ -n "$active_target" ] && [ "$bin_target" != "$active_target" ] && [ -x "$TAILSCALED" ]; then
+    log "tailscaled binary changed ($active_target -> $bin_target); restarting child"
+    disconnect_if_running
     stop_child
     start_child "$proxy"
     sleep 5

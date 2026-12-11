@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 — direct Wi-Fi exit nodes & in-app `tailscaled` updates
+
+- **Direct Wi-Fi / Ethernet exit nodes without a proxy:** `tailscale-watchdog.sh`
+  now installs IPv4 `/1` split routes (`0.0.0.0/1` and `128.0.0.0/1`) via
+  Tailscale's `utun` on ordinary Wi-Fi/Ethernet (as well as INCY TUN), keeping
+  the physical default route intact for `tailscaled`'s `IP_BOUND_IF` underlay
+  sockets and immediately restoring the physical default route via `scutil` /
+  saved gateway if `tailscaled` deletes it when clearing an exit node.
+- **In-app `tailscaled` updater:** Settings and the menu bar now show the
+  running vs available Homebrew `tailscale` version, let you check for updates,
+  and run `brew upgrade tailscale` (automatically routing through an active
+  INCY/Happ local proxy when present). `tailscaled-wrapper.sh` watches the
+  `/opt/homebrew/opt/tailscale` symlink and restarts `tailscaled` onto the new
+  binary automatically without a sudo prompt (plain `brew services` falls back
+  to macOS's standard administrator prompt).
+- Added **Allow local network access (with exit node)** toggle to Settings.
+
 ## 0.7.0 — stability with Happ/INCY, clean quit, and simpler GitHub install
 
 - **Stop Wi-Fi restart races on mobile hotspots + Happ/INCY:** automatic

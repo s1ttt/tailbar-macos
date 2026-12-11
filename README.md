@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 1. Install the Homebrew CLI/daemon: `brew install tailscale` and
    `sudo brew services start tailscale` (skip `brew services` if you install
    the optional wrapper instead).
-2. Download `Tailbar-v0.7.0-macos-arm64.dmg` (or the `.zip`) from
+2. Download `Tailbar-v0.8.0-macos-arm64.dmg` (or the `.zip`) from
    [Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
    `Tailbar.app` into **Applications**.
 3. Open **Tailbar**. The first launch creates its menu bar icon; opening the

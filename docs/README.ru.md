@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 
 1. Установите `brew install tailscale` и запустите службу:
    `sudo brew services start tailscale` (если не ставите wrapper).
-2. Скачайте `Tailbar-v0.7.0-macos-arm64.dmg` (или `.zip`) из
+2. Скачайте `Tailbar-v0.8.0-macos-arm64.dmg` (или `.zip`) из
    [Releases](https://github.com/s1ttt/tailbar-macos/releases) и перетащите
    `Tailbar.app` в «Программы».
 3. Откройте приложение. Первый запуск создаёт значок в менюбаре; повторное

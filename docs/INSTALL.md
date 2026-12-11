@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
 ```
 
-You can also download `Tailbar-v0.7.0-macos-arm64.dmg` from
+You can also download `Tailbar-v0.8.0-macos-arm64.dmg` from
 [Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
 `Tailbar.app` into **Applications**.
 
@@ -37,13 +37,13 @@ You can also download `Tailbar-v0.7.0-macos-arm64.dmg` from
    can coexist on disk, but it is a **different client**. Avoid running both
    VPN connections at once while diagnosing routes.
 
-3. Download `Tailbar-v0.7.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.sha256`)
+3. Download `Tailbar-v0.8.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.7.0-macos-arm64.zip.sha256
-   unzip Tailbar-v0.7.0-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.8.0-macos-arm64.zip.sha256
+   unzip Tailbar-v0.8.0-macos-arm64.zip
    ```
 
 4. Move `Tailbar.app` to `/Applications` in Finder, then open it.
