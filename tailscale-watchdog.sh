@@ -1,8 +1,17 @@
 #!/bin/bash
-# INCY replaces the unscoped default route. More-specific IPv4 halves let
-# Tailscale's selected exit node win without deleting INCY's underlay routes.
-# Scope: INCY TUN (198.18.0.2), whose helper pins its server/DNS via the uplink.
-# Proxy-only needs separate upstream bypass handling; do not install here.
+# On macOS, Homebrew tailscaled's BSD userspace router cannot reliably override
+# an existing default route (either Wi-Fi/Ethernet or INCY TUN) and can delete
+# the physical default route when clearing an exit node.
+#
+# Installing more-specific IPv4 halves (0.0.0.0/1 and 128.0.0.0/1) via
+# Tailscale's utun interface lets a selected exit node carry public IPv4
+# traffic cleanly in two modes:
+#   1. Direct Wi-Fi/Ethernet (no Happ/INCY TUN): keeps the physical default
+#      route intact so tailscaled binds its underlay sockets via IP_BOUND_IF
+#      to en0/Ethernet without routing loops.
+#   2. INCY TUN (198.18.0.2): preserves INCY's underlay route to its server.
+#
+# Happ TUN (169.254.10.*) is left untouched so its routes are never clobbered.
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 TS=/opt/homebrew/opt/tailscale/bin/tailscale
@@ -10,6 +19,8 @@ SOCKET=/var/run/tailscaled.socket
 owned_if=""
 owned_routes=""
 owned_exit_id=""
+saved_uplink_gw=""
+saved_uplink_if=""
 
 log() {
   echo "$(date '+%F %T') [tailbar-watchdog] $*"
@@ -39,6 +50,48 @@ iface_has_ipv4() {
   [ -n "$1" ] || return 1
   /sbin/ifconfig "$1" 2>/dev/null | awk '$1=="inet" {found=1} END {exit !found}'
 }
+physical_default_info() {
+  /usr/sbin/netstat -rn -f inet | awk '
+    $1 == "default" && $4 !~ /^utun/ && $2 ~ /^[0-9.]+$/ {
+      if ($3 !~ /I/) { unscoped = $2 " " $4 }
+      else if (!scoped) { scoped = $2 " " $4 }
+    }
+    END {
+      if (unscoped) print unscoped
+      else if (scoped) print scoped
+    }'
+}
+scutil_uplink_info() {
+  /usr/sbin/scutil <<'EOF' 2>/dev/null | awk '
+    /Router :/ { gw = $3 }
+    /PrimaryInterface :/ { iface = $3 }
+    END { if (gw ~ /^[0-9.]+$/ && iface != "" && iface !~ /^utun/) print gw, iface }
+  '
+show State:/Network/Global/IPv4
+EOF
+}
+restore_physical_default() {
+  local gw="" iface=""
+  read -r gw iface <<EOF
+$(physical_default_info)
+EOF
+  if [ -z "${gw:-}" ] || [ -z "${iface:-}" ]; then
+    read -r gw iface <<EOF
+$(scutil_uplink_info)
+EOF
+  fi
+  if [ -z "${gw:-}" ] || [ -z "${iface:-}" ]; then
+    gw="$saved_uplink_gw"
+    iface="$saved_uplink_if"
+  fi
+  if [ -n "${gw:-}" ] && [ -n "${iface:-}" ] && iface_has_ipv4 "$iface"; then
+    if /sbin/route -n add default "$gw" >/dev/null 2>&1; then
+      log "restored missing default route via $gw ($iface)"
+      return 0
+    fi
+  fi
+  return 1
+}
 exact_half_if() {
   local dest
   case "$1" in 0.0.0.0/1) dest=0/1 ;; 128.0.0.0/1) dest=128.0/1 ;; *) return 1 ;; esac
@@ -65,10 +118,8 @@ reinstall_streak=0
 
 while true; do
   now=$(date +%s)
-  # Ticks are 3 s apart; a long gap means the Mac slept. While the link was
-  # down INCY may have lost the host route to its own server, and our /1
-  # routes would then send that traffic into Tailscale, whose underlay is
-  # INCY: a loop. Drop them now and let both clients settle before re-adding.
+  # Ticks are 3 s apart; a long gap means the Mac slept. Drop /1 routes on wake
+  # and let the physical link and any client VPN settle before re-adding.
   if [ $((now - last_tick)) -gt 30 ]; then
     cleanup
     hold_until=$((now + 20))
@@ -77,6 +128,16 @@ while true; do
     log "wake detected; split routes held for 20 s"
   fi
   last_tick=$now
+
+  # Remember the current physical uplink gateway whenever it is visible so we
+  # can recover even if tailscaled deletes the unscoped default on teardown.
+  read -r cur_gw cur_if <<EOF
+$(physical_default_info)
+EOF
+  if [ -n "${cur_gw:-}" ] && [ -n "${cur_if:-}" ] && iface_has_ipv4 "$cur_if"; then
+    saved_uplink_gw="$cur_gw"
+    saved_uplink_if="$cur_if"
+  fi
 
   # Never leave /1 routes pointing into a tunnel interface that lost its IPv4
   # address or disappeared (e.g. tailscaled crashed or restarted).
@@ -140,9 +201,11 @@ while true; do
     esac
   done
 
+  default_if="$(route_if default)"
+
   # Debounce missing default-route restoration (2 ticks = ~6 s) so we never
   # race with Happ/INCY mid-reconnect when they briefly delete and re-add /0.
-  if [ -z "$(route_if default)" ]; then
+  if [ -z "$default_if" ]; then
     missing_default_ticks=$((missing_default_ticks + 1))
   else
     missing_default_ticks=0
@@ -153,26 +216,32 @@ while true; do
       if /sbin/route -n add default -interface "$incy_if" >/dev/null 2>&1; then
         log "restored missing default route via INCY $incy_if"
         missing_default_ticks=0
+        default_if="$incy_if"
       fi
     elif ! $happ_tun; then
-      # Without INCY or Happ TUN, an exit-node teardown can leave Wi-Fi up with
-      # no unscoped default at all. Restore from the uplink's scoped default,
-      # only if that uplink interface still carries an IPv4 address.
-      read -r uplink uplink_if <<EOF
-$(/usr/sbin/netstat -rn -f inet | awk '$1 == "default" && $3 ~ /I/ && $4 !~ /^utun/ && $2 ~ /^[0-9.]+$/ {print $2, $4; exit}')
-EOF
-      if [ -n "${uplink:-}" ] && [ -n "${uplink_if:-}" ] && iface_has_ipv4 "$uplink_if"; then
-        if /sbin/route -n add default "$uplink" >/dev/null 2>&1; then
-          log "restored missing default route via $uplink ($uplink_if)"
-          missing_default_ticks=0
-        fi
+      if restore_physical_default; then
+        missing_default_ticks=0
+        default_if="$(route_if default)"
       fi
     fi
   fi
 
+  # Direct Wi-Fi/Ethernet exit-node mode requires a live physical default route
+  # so tailscaled's IP_BOUND_IF sockets stay on the physical NIC (no loop).
+  direct_uplink_ready=false
+  if ! $incy_tun && ! $happ_tun && [ -n "$default_if" ]; then
+    case "$default_if" in
+      utun*) ;;
+      *)
+        if iface_has_ipv4 "$default_if"; then
+          direct_uplink_ready=true
+        fi ;;
+    esac
+  fi
+
   if [ "$now" -lt "$hold_until" ]; then
     :
-  elif [ "$state" = Running ] && [ -n "$exit_id" ] && [ -n "$ts_if" ] && $incy_tun; then
+  elif [ "$state" = Running ] && [ -n "$exit_id" ] && [ -n "$ts_if" ] && { $incy_tun || $direct_uplink_ready; }; then
     if [ -n "$owned_if" ] && [ "$owned_if" != "$ts_if" ]; then
       cleanup
       reinstall_streak=0
@@ -191,7 +260,9 @@ EOF
         if /sbin/route -n add -net "$half" -interface "$ts_if" >/dev/null 2>&1; then
           case " $had_owned " in *" $half "*) reinstalled=true ;; esac
           case " $owned_routes " in *" $half "*) ;; *) owned_routes="$owned_routes $half" ;; esac
-          log "installed $half via $ts_if for exit node $exit_id"
+          mode="direct:$default_if"
+          if $incy_tun; then mode="incy:$incy_if"; fi
+          log "installed $half via $ts_if for exit node $exit_id ($mode)"
         fi
       fi
     done
@@ -207,8 +278,15 @@ EOF
       reinstall_streak=0
     fi
   else
+    was_active=false
+    if [ -n "$owned_routes" ]; then was_active=true; fi
     cleanup
     reinstall_streak=0
+    # Clearing an exit node in Homebrew tailscaled can immediately wipe en0's
+    # default route (tailscale#21395). Restore it right away on teardown.
+    if $was_active && ! $incy_tun && ! $happ_tun && [ -z "$(route_if default)" ]; then
+      restore_physical_default || true
+    fi
   fi
 
   sleep 3

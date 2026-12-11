@@ -10,9 +10,9 @@ itself. Those functions belong to separately installed software.
 
 | Mode | Bootstrap path | What the app does |
 | --- | --- | --- |
-| Ordinary network | Direct `tailscaled` access | Allows connection without a local proxy. |
-| INCY/Happ local listener | Optional wrapper sets `HTTP_PROXY`/`HTTPS_PROXY` for `tailscaled` on startup | Shows listener status. The wrapper, if installed, chooses 10808, 10809, then 10820. |
-| INCY TUN + exit node | INCY supplies the underlay; optional root route helper adds two IPv4 `/1` routes through Tailscale | Displays Tailscale and exit-node state. |
+| Ordinary network (direct Wi-Fi / Ethernet) | Direct `tailscaled` access; route helper adds IPv4 `/1` routes when an exit node is selected | Connects without a local proxy and routes exit-node traffic reliably without official Tailscale.app. |
+| INCY/Happ local listener | Optional wrapper sets `HTTP_PROXY`/`HTTPS_PROXY` for `tailscaled` on startup | Shows listener status. The wrapper chooses 10808, 10809, then 10820. |
+| INCY TUN + exit node | INCY supplies the underlay; route helper adds IPv4 `/1` routes through Tailscale | Displays Tailscale and exit-node state. |
 
 The dot in the menu bar reports **process/listener state**, not successful
 end-to-end traffic. Amber means an INCY/Happ app is running without a detected
@@ -20,15 +20,20 @@ listener; green means a TCP listener responded locally. A background listener
 may exist even when neither GUI is open. The permanent green Dock dot is only
 an identity mark.
 
-## Why the INCY TUN helper exists
+## Why the route helper exists (direct Wi-Fi and INCY TUN exit nodes)
 
-An INCY TUN can own the ordinary default route even when Tailscale reports a
-selected exit node. Reachable tailnet/subnet devices do not prove that public
-traffic uses the exit node. When the exact INCY TUN address `198.18.0.2`, a
-running Tailscale interface, and a selected exit node are all present, the
-helper adds `0.0.0.0/1` and `128.0.0.0/1` via Tailscale. These two routes are
-more specific than an ordinary IPv4 default route. It avoids replacing routes
-another program already owns and cleans up routes it created on a normal stop.
+On macOS, Homebrew `tailscaled` uses a BSD userspace router that cannot
+reliably replace an existing IPv4 `default` route (whether owned by Wi-Fi/Ethernet
+or by INCY TUN) and can delete the physical default route when clearing an exit
+node. When a Tailscale exit node is active and either a live physical uplink
+(direct Wi-Fi/Ethernet, no Happ/INCY TUN) or INCY TUN (`198.18.0.2`) is
+present, the helper adds `0.0.0.0/1` and `128.0.0.0/1` via Tailscale. On direct
+Wi-Fi/Ethernet, keeping the physical `default` route intact ensures
+`tailscaled`'s `IP_BOUND_IF` underlay sockets leave via `en0`/Ethernet with no
+routing loop, while all other IPv4 traffic uses the exit node. When the exit
+node is turned off, the helper removes its `/1` routes and immediately restores
+the physical `default` route (via `scutil`/saved gateway) if `tailscaled`
+deleted it.
 
 This behavior is **IPv4 only**. It does not establish IPv6 or DNS routing,
 prevent leaks, guarantee a working exit node, or act as a kill switch. It also
