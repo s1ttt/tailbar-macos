@@ -35,6 +35,7 @@ final class DashboardModel: ObservableObject {
     @Published var reconnectAcrossSleep = true
     @Published var autoRepair = true
     @Published var networkHealth = "Network not checked yet"
+    @Published var startingService = false
     var onConnect: (() -> Void)?
     var onExit: ((String) -> Void)?
     var onHideDock: ((Bool) -> Void)?
@@ -52,6 +53,7 @@ final class DashboardModel: ObservableObject {
     var stateTitle: String {
         if busy { return "Updating…" }
         if prefs?.LoggedOut == true { return "Needs login" }
+        if status == nil && startingService { return "Starting service…" }
         return ["Running": "Connected", "Stopped": "Disconnected", "Starting": "Connecting…", "NeedsLogin": "Needs login", "NeedsMachineAuth": "Needs approval"][status?.backendState ?? ""] ?? "Service unavailable"
     }
     var account: String { status?.currentTailnet?.Name ?? "Tailbar" }
@@ -300,7 +302,7 @@ private struct DashboardView: View {
                 Toggle("Detect and repair a broken network automatically", isOn: Binding(get: { model.autoRepair }, set: {
                     model.autoRepair = $0; model.onAutoRepair?($0)
                 }))
-                Text("Covers Wi-Fi up but no internet after changing networks, quitting INCY / Happ, or turning an exit node off: a missing default route, a route into a dead tunnel, stale DNS, or an exit node that stopped answering. The repair stops Tailscale, restarts Wi-Fi, and restores Tailscale with the same exit node. At most two automatic attempts, then a notification. Checks internet reachability via captive.apple.com, the URL macOS itself uses.")
+                Text("Automatically repairs a missing default route, a dead tunnel route, or stale DNS when no INCY / Happ tunnel is active, and reconnects Tailscale if the exit node stops answering. Transient internet timeouts (captive.apple.com) are reported as warnings without restarting Wi-Fi. Use Repair network now for a full manual Wi-Fi reset.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Repair network now") { model.onRepairNetwork?() }.disabled(model.busy)
                 Divider()
@@ -308,8 +310,8 @@ private struct DashboardView: View {
                 preference("Use Tailscale subnets", key: "accept-routes", value: model.prefs?.RouteAll == true)
                 preference("Use Tailscale DNS", key: "accept-dns", value: model.prefs?.CorpDNS == true)
                 preference("Allow incoming connections", key: "allow-incoming", value: model.prefs?.ShieldsUp == false)
-                Text("Closing this window or quitting the interface leaves the VPN active.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                Text("Closing this window keeps Tailbar in the menu bar. Quitting disconnects Tailscale and stops the background daemon when using the Tailbar wrapper.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Local proxy").font(.headline)
                 Text(model.proxy).textSelection(.enabled)

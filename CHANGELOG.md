@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 — stability with Happ/INCY, clean quit, and simpler GitHub install
+
+- **Stop Wi-Fi restart races on mobile hotspots + Happ/INCY:** automatic
+  network repair no longer bounces Wi-Fi on transient `captive.apple.com`
+  timeouts or while an INCY/Happ tunnel is active. Unreachable exit nodes
+  reconnect Tailscale only; local route/DNS breakage is confirmed for 20 s
+  before repairing.
+- **Happ TUN + wake hardening:** recognizes Happ TUN (`169.254.10.x`) alongside
+  INCY TUN (`198.18.x`), checks that the physical uplink interface actually has
+  an IPv4 address after wake, and warns if a second Tailscale client (e.g. the
+  official Network Extension) is active simultaneously.
+- **Clean Quit & app-managed daemon:** `Quit` now disconnects Tailscale
+  (`tailscale down`) before exiting. The optional `tailscaled-wrapper.sh`
+  follows Tailbar's lifecycle by default (`TAILBAR_FOLLOW_APP=1`), stopping
+  `tailscaled` cleanly when Tailbar exits and starting it again on launch.
+- **Hardened wrapper & route helper:** debounced proxy port transitions (~20 s
+  loss / ~10 s gain), `SIGKILL` shutdown fallback, command timeouts, Happ TUN
+  awareness, automatic `/1` cleanup if `tailscaled` or its `utun` dies, and
+  backoff against external route deletion loops.
+- **Simpler GitHub Releases:** automated tag-based releases now publish a
+  drag-to-Applications `.dmg`, `.zip`, optional `-services.tar.gz`, and
+  `SHA256SUMS.txt`, paired with the one-line `install-release.sh` installer.
+
 ## 0.6.0 — sleep and network recovery
 
 - Renamed to **Tailbar** (`Tailbar.app`, identifier `app.tailbar.menubar`,

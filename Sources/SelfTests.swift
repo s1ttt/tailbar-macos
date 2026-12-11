@@ -94,5 +94,32 @@ func runInterfaceSelfTests() {
     let exitOnly = "Destination        Gateway            Flags               Netif Expire\n0/1                utun5              USc                 utun5\ndefault            192.0.2.1          UGScIg                en0\n128.0/1            utun5              USc                 utun5\n"
     check(diagnoseNetwork(netstat: exitOnly, ifconfig: incyIfconfig, dns: "", tailscaleState: "Running").isEmpty,
           "live /1 halves stand in for a default route")
+    let happIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 172.20.10.4 netmask 0xfffffff0\nutun225: flags=8051<UP> mtu 1500\n\tinet 169.254.10.2 --> 169.254.10.1 netmask 0xfffffffc\n"
+    check(clientTunnelPresent(ifconfig: happIfconfig), "Happ TUN (169.254.10.x) is detected as a client tunnel")
+    check(!incyTunnelPresent(ifconfig: happIfconfig), "Happ TUN is distinct from INCY fake-IP TUN")
+    let noIpWifi = "en0: flags=8863<UP> mtu 1500\n\tether aa:bb:cc:dd:ee:ff\n"
+    check(!livePhysicalUplinkPresent(netstat: plainWiFi, ifconfig: noIpWifi),
+          "stale default route on en0 without an IPv4 address is not a live uplink")
+    check(livePhysicalUplinkPresent(netstat: plainWiFi, ifconfig: wifiIfconfig),
+          "default route on en0 with an IPv4 address is a live uplink")
+    check(autoRepairAction(for: [.noInternet], clientTunnelActive: true) == .none,
+          "transient noInternet alone never triggers automatic Wi-Fi restart")
+    check(autoRepairAction(for: [.noInternet], clientTunnelActive: false) == .none,
+          "noInternet without broken routes/DNS is warning-only")
+    check(autoRepairAction(for: [.exitNodeUnreachable], clientTunnelActive: true) == .reconnectTailscale,
+          "unreachable exit node reconnects Tailscale without toggling Wi-Fi")
+    check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: true) == .none,
+          "automatic Wi-Fi restart does not fire while a Happ/INCY tunnel is active")
+    check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: false) == .repairNetwork,
+          "missing default route with no active client tunnel triggers repair")
+    check(autoRepairAction(for: [.conflictingTailscale("utun0")], clientTunnelActive: false) == .none,
+          "conflicting Tailscale client is warning-only")
+    let dualTailscaleIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun0: flags=8051<UP> mtu 1280\n\tinet 100.106.98.105 --> 100.106.98.105\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.66.26.29 --> 100.66.26.29\n"
+    check(conflictingTailscaleTunnel(ifconfig: dualTailscaleIfconfig, selfIPs: ["100.66.26.29"], tailscaleState: "Running") == "utun0",
+          "detects second active Tailscale CGNAT tunnel alongside Homebrew tailscaled")
+    check(conflictingTailscaleTunnel(ifconfig: dualTailscaleIfconfig, selfIPs: ["100.66.26.29"], tailscaleState: "Stopped") == "utun0",
+          "detects another active Tailscale tunnel while Homebrew tailscaled is stopped")
+    check(conflictingTailscaleTunnel(ifconfig: incyIfconfig, selfIPs: ["100.64.0.1"], tailscaleState: "Running") == nil,
+          "own Tailscale IP is not flagged as a conflict")
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }

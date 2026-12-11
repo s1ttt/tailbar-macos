@@ -90,16 +90,21 @@ macOS itself uses. Any HTTP answer counts as reachable, a captive portal
 included. If the internet check fails while an exit node is selected, it pings
 the exit node over the tailnet.
 
-A problem has to show up on two checks at least 10 s apart. Then the app
+A problem has to show up on two checks at least 20 s apart. Then the app
 repairs it (**Settings → Detect and repair a broken network automatically**,
 on by default):
 
-- **Only the exit node is stuck:** the Reconnect Tailscale cycle.
-- **Anything else:** what used to be done by hand. Stop Tailscale, turn Wi-Fi
-  off and on (only when Wi-Fi is the uplink), wait for Wi-Fi and INCY/Happ,
-  then restore Tailscale with the same exit node. If Wi-Fi does not rejoin
-  within 60 s (a phone hotspot often does not), the app waits for it as it
-  does after sleep.
+- **Only the exit node is stuck:** the Reconnect Tailscale cycle (never toggles
+  Wi-Fi).
+- **Broken local routes or DNS with no active INCY/Happ tunnel:** stop
+  Tailscale, turn Wi-Fi off and on (only when Wi-Fi is the uplink), wait for
+  Wi-Fi and INCY/Happ, then restore Tailscale with the same exit node.
+- **Transient `captive.apple.com` timeout (`.noInternet`) or a conflicting
+  second Tailscale client:** shown as a warning only — automatic repair never
+  restarts Wi-Fi while INCY/Happ is active or on a transient probe timeout, so
+  whitelisted mobile links and phone hotspots are not torn down. Use **Repair
+  Network** in the menu bar menu, Settings, or Diagnostics to run a full manual
+  repair on demand.
 
 There are at most two automatic attempts, two minutes apart. After that the
 app posts one "Network still broken" notification and waits until the network
@@ -116,10 +121,14 @@ root, from the Wi-Fi gateway, before the app would restart Wi-Fi.
 
 `tailscaled` reads `HTTP_PROXY` and `HTTPS_PROXY` when it starts. The wrapper
 polls local listener ports, launches the child daemon with proxy variables
-when one is available, and starts it without those variables otherwise. A
-change of listener restarts only that child. The app's own port indicator does
-not configure a plain Homebrew service; install the wrapper only if your
-network requires it.
+when one is available, and starts it without those variables otherwise. Proxy
+transitions are debounced (~10 s on appearance, ~20 s on disappearance) so
+brief Happ/INCY reconnects on mobile networks do not trigger a restart storm.
+By default (`TAILBAR_FOLLOW_APP=1`), the wrapper also ties `tailscaled`'s
+lifetime to the `Tailbar` app: quitting Tailbar disconnects Tailscale and
+stops `tailscaled` so no background daemon lingers. Set `TAILBAR_FOLLOW_APP=0`
+for headless operation. The app's own port indicator does not configure a plain
+Homebrew service; install the wrapper only if your network requires it.
 
 These ports are treated as HTTP CONNECT listeners. A port scan cannot verify
 CONNECT, credentials, TLS, or the subscription server. Some networks still
