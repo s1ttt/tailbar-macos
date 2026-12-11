@@ -1,13 +1,18 @@
 name: Release
 
-# Run by hand from the Actions tab (or the API) on main. Builds and tests the
-# app on Apple Silicon, then publishes vX.Y.Z with the ZIP, its SHA-256 file
-# and release-notes/vX.Y.Z.md as the description.
+# Runs automatically on pushing a vX.Y.Z tag, or by hand from the Actions tab
+# (or `gh workflow run release.yml -f version=X.Y.Z`) on main. Builds and tests
+# the app on Apple Silicon, then publishes vX.Y.Z with a drag-to-Applications
+# DMG, ZIP, optional services tarball, SHA-256 checksums, and
+# release-notes/vX.Y.Z.md as the description.
 on:
+  push:
+    tags:
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without the leading v, e.g. 0.6.0 (must match Info.plist)"
+        description: "Version without the leading v, e.g. 0.7.0 (must match Info.plist)"
         required: true
 
 permissions:
@@ -17,32 +22,68 @@ jobs:
   release:
     runs-on: macos-15
     env:
-      VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            ver="${{ inputs.version }}"
+            ver="${ver#v}"
+          fi
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
       - name: Check version, notes and tag
         run: |
           plist_version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
           test "$plist_version" = "$VERSION" || { echo "Info.plist has $plist_version, not $VERSION"; exit 1; }
           test -f "release-notes/v$VERSION.md" || { echo "release-notes/v$VERSION.md is missing"; exit 1; }
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "Release v$VERSION already exists"; exit 1; fi
+      - name: Validate scripts and plists
+        run: |
+          bash -n build.sh install.sh install-release.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
+          plutil -lint Resources/Info.plist launchd/*.plist
       - name: Build and test
         run: |
           ./build.sh
           codesign --verify --deep --strict Tailbar.app
           ./Tailbar.app/Contents/MacOS/Tailbar --self-test
-      - name: Package
+      - name: Package DMG, ZIP, and optional services
         run: |
           zip="Tailbar-v$VERSION-macos-arm64.zip"
+          dmg="Tailbar-v$VERSION-macos-arm64.dmg"
+          svc="Tailbar-v$VERSION-services.tar.gz"
+
           # ditto keeps the bundle's code signature and extended attributes.
           ditto -c -k --keepParent Tailbar.app "$zip"
           shasum -a 256 "$zip" > "$zip.sha256"
+
+          # Drag-to-Applications DMG for one-click GUI installs.
+          rm -rf dmg-staging
+          mkdir -p dmg-staging
+          ditto Tailbar.app "dmg-staging/Tailbar.app"
+          ln -s /Applications "dmg-staging/Applications"
+          hdiutil create -volname "Tailbar v$VERSION" -srcfolder dmg-staging -ov -format UDZO "$dmg"
+          rm -rf dmg-staging
+
+          # Optional root LaunchDaemons and scripts (used by install-release.sh --with-services).
+          tar -czf "$svc" \
+            tailscaled-wrapper.sh \
+            tailscale-watchdog.sh \
+            launchd/app.tailbar.tailscaled-wrapper.plist \
+            launchd/app.tailbar.route-watchdog.plist
+
+          shasum -a 256 "$dmg" "$zip" "$svc" > SHA256SUMS.txt
           shasum -a 256 -c "$zip.sha256"
+          shasum -a 256 -c SHA256SUMS.txt
       - name: Publish release
         run: |
           zip="Tailbar-v$VERSION-macos-arm64.zip"
-          gh release create "v$VERSION" "$zip" "$zip.sha256" \
+          dmg="Tailbar-v$VERSION-macos-arm64.dmg"
+          svc="Tailbar-v$VERSION-services.tar.gz"
+          gh release create "v$VERSION" \
+            "$dmg" "$zip" "$zip.sha256" "$svc" SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Tailbar v$VERSION" \
             --notes-file "release-notes/v$VERSION.md" \

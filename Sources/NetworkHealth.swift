@@ -17,6 +17,7 @@ enum NetworkProblem: Equatable {
     case deadTunnelRoute(String)
     case staleClientDNS
     case staleTailscaleDNS
+    case conflictingTailscale(String)
     case exitNodeUnreachable
     case noInternet
 
@@ -26,15 +27,49 @@ enum NetworkProblem: Equatable {
         case .deadTunnelRoute(let iface): return "Traffic is routed into a dead tunnel (\(iface))"
         case .staleClientDNS: return "DNS still points at INCY / Happ, which is not running"
         case .staleTailscaleDNS: return "DNS still points at Tailscale, which is stopped"
+        case .conflictingTailscale(let iface): return "Another Tailscale client is active on \(iface)"
         case .exitNodeUnreachable: return "The exit node does not answer"
         case .noInternet: return "No internet although Wi-Fi is up"
         }
     }
 }
 
+enum AutoRepairAction: Equatable {
+    case none
+    case reconnectTailscale
+    case repairNetwork
+}
+
+/// Decides what automatic repair is safe to run without fighting Happ / INCY
+/// or dropping a mobile hotspot on transient stalls.
+/// - `.noInternet` alone and `.conflictingTailscale` are diagnostic warnings
+///   only: bouncing Wi-Fi on a whitelisted mobile hotspot when `captive.apple.com`
+///   times out tears down Happ/INCY and creates a reconnect race.
+/// - `.exitNodeUnreachable` reconnects Tailscale only (never toggles Wi-Fi).
+/// - Broken local routes/DNS trigger a full Wi-Fi repair only when no Happ/INCY
+///   tunnel is currently active.
+func autoRepairAction(for problems: [NetworkProblem], clientTunnelActive: Bool) -> AutoRepairAction {
+    let brokenLocal = problems.contains { problem in
+        switch problem {
+        case .noPrimaryRoute, .deadTunnelRoute, .staleClientDNS, .staleTailscaleDNS:
+            return true
+        case .conflictingTailscale, .exitNodeUnreachable, .noInternet:
+            return false
+        }
+    }
+    if brokenLocal {
+        return clientTunnelActive ? .none : .repairNetwork
+    }
+    if problems.contains(.exitNodeUnreachable) {
+        return .reconnectTailscale
+    }
+    return .none
+}
+
 struct NetworkHealthReport {
     var problems: [NetworkProblem] = []
     var uplink = false
+    var clientTunnelActive = false
     var checked = false
     var probed = false
 
@@ -84,9 +119,46 @@ func primaryNameserver(scutilDNS: String) -> String? {
     return nil
 }
 
+/// True for Tailscale's CGNAT range 100.64.0.0/10 (100.64.0.0 – 100.127.255.255).
+func isTailscaleCGNAT(_ address: String) -> Bool {
+    let parts = address.split(separator: ".")
+    guard parts.count == 4, parts[0] == "100", let second = Int(parts[1]) else { return false }
+    return (64...127).contains(second)
+}
+
+/// Detects another active Tailscale tunnel (e.g. the official Tailscale.app
+/// Network Extension) carrying a 100.64.0.0/10 address that does not belong to
+/// our Homebrew tailscaled.
+func conflictingTailscaleTunnel(ifconfig: String, selfIPs: [String], tailscaleState: String?) -> String? {
+    guard let state = tailscaleState else { return nil }
+    let ownIPs: Set<String>
+    if state == "Stopped" {
+        ownIPs = []
+    } else if state == "Running", !selfIPs.isEmpty {
+        ownIPs = Set(selfIPs)
+    } else {
+        return nil
+    }
+    var iface = ""
+    for line in ifconfig.split(separator: "\n") {
+        if let first = line.first, !first.isWhitespace {
+            iface = String(line.prefix { $0 != ":" })
+            continue
+        }
+        let fields = line.split(whereSeparator: { $0.isWhitespace })
+        if iface.hasPrefix("utun"), fields.count > 1, fields[0] == "inet" {
+            let ip = String(fields[1])
+            if isTailscaleCGNAT(ip), !ownIPs.contains(ip) {
+                return iface
+            }
+        }
+    }
+    return nil
+}
+
 /// Local, side-effect-free checks on routes and DNS. `tailscaleState` is nil
 /// when the daemon could not be asked.
-func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleState: String?) -> [NetworkProblem] {
+func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleState: String?, selfIPs: [String] = []) -> [NetworkProblem] {
     let live = liveInterfaces(ifconfig: ifconfig)
     var problems: [NetworkProblem] = []
 
@@ -104,7 +176,7 @@ func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleSt
             if live.contains(iface) { liveHalves.insert(destination) }
         }
     }
-    if physicalDefaultRoutePresent(netstat: netstat), !unscopedDefault, liveHalves.count < 2 {
+    if livePhysicalUplinkPresent(netstat: netstat, ifconfig: ifconfig), !unscopedDefault, liveHalves.count < 2 {
         problems.append(.noPrimaryRoute)
     }
     if let dead = routedInterfaces.first(where: { $0.hasPrefix("utun") && !live.contains($0) }) {
@@ -112,12 +184,15 @@ func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleSt
     }
 
     if let server = primaryNameserver(scutilDNS: dns) {
-        if (server.hasPrefix("198.18.") || server.hasPrefix("198.19.")) && !clientTunnelPresent(ifconfig: ifconfig) {
+        if (server.hasPrefix("198.18.") || server.hasPrefix("198.19.")) && !incyTunnelPresent(ifconfig: ifconfig) {
             problems.append(.staleClientDNS)
         }
         if server == "100.100.100.100", let state = tailscaleState, !["Running", "Starting"].contains(state) {
             problems.append(.staleTailscaleDNS)
         }
+    }
+    if let conflict = conflictingTailscaleTunnel(ifconfig: ifconfig, selfIPs: selfIPs, tailscaleState: tailscaleState) {
+        problems.append(.conflictingTailscale(conflict))
     }
     return problems
 }
@@ -168,11 +243,20 @@ extension AppDelegate {
         let dns = commandOutput("/usr/sbin/scutil", ["--dns"])
         let status = fetchStatus()
         var report = NetworkHealthReport(checked: true)
-        report.uplink = physicalDefaultRoutePresent(netstat: netstat)
+        report.uplink = livePhysicalUplinkPresent(netstat: netstat, ifconfig: ifconfig)
+        report.clientTunnelActive = clientTunnelPresent(ifconfig: ifconfig)
         guard report.uplink else { return report }
-        report.problems = diagnoseNetwork(netstat: netstat, ifconfig: ifconfig, dns: dns, tailscaleState: status?.backendState)
+        let selfIPs = status?.selfNode?.TailscaleIPs ?? []
+        report.problems = diagnoseNetwork(netstat: netstat, ifconfig: ifconfig, dns: dns,
+                                          tailscaleState: status?.backendState, selfIPs: selfIPs)
         report.probed = probe
-        if probe, report.problems.isEmpty, !internetAnswers(), !internetAnswers() {
+        let localBroken = report.problems.contains {
+            switch $0 {
+            case .noPrimaryRoute, .deadTunnelRoute, .staleClientDNS, .staleTailscaleDNS: return true
+            default: return false
+            }
+        }
+        if probe, !localBroken, !internetAnswers(), !internetAnswers() {
             let target = status?.backendState == "Running" ? exitNodeTarget(of: status) : nil
             let stuckExit = target != nil && !exitNodeAnswers(target)
             report.problems.append(stuckExit ? NetworkProblem.exitNodeUnreachable : NetworkProblem.noInternet)
@@ -217,15 +301,21 @@ extension AppDelegate {
             repairGaveUpNotified = false
             return
         }
-        guard autoRepairNetwork, !networkBusy, !terminating else { return }
-        // Routes and DNS settle for a few seconds after every change: act only
-        // on a problem that is still there on a second look.
-        guard let since = problemSince else {
-            problemSince = Date()
-            scheduleHealthCheck(after: 10)
+        let action = autoRepairAction(for: report.problems, clientTunnelActive: report.clientTunnelActive)
+        guard action != .none else {
+            problemSince = nil
             return
         }
-        guard Date().timeIntervalSince(since) >= 10 else { return }
+        guard autoRepairNetwork, !networkBusy, !terminating else { return }
+        // Routes and DNS settle for several seconds while Happ/INCY reconnects
+        // or the root route helper restores /0: act only on a problem that is
+        // still there after 20 s.
+        guard let since = problemSince else {
+            problemSince = Date()
+            scheduleHealthCheck(after: 20)
+            return
+        }
+        guard Date().timeIntervalSince(since) >= 20 else { return }
         guard autoRepairAttempts < 2 else {
             if !repairGaveUpNotified {
                 repairGaveUpNotified = true
@@ -237,11 +327,14 @@ extension AppDelegate {
         if let last = lastAutoRepair, Date().timeIntervalSince(last) < 120 { return }
         autoRepairAttempts += 1
         lastAutoRepair = Date()
-        if report.problems == [.exitNodeUnreachable] {
+        switch action {
+        case .reconnectTailscale:
             // Routes and DNS are fine; only the tunnel to the exit node is stuck.
             reconnectTailscale(nil)
-        } else {
+        case .repairNetwork:
             startNetworkRepair(automatic: true)
+        case .none:
+            break
         }
     }
 
@@ -267,7 +360,10 @@ extension AppDelegate {
             let cycled = self.restartWiFi()
             var uplink = false
             for _ in 0..<30 {
-                if physicalDefaultRoutePresent(netstat: commandOutput("/usr/sbin/netstat", ["-rn", "-f", "inet"])) { uplink = true; break }
+                if livePhysicalUplinkPresent(
+                    netstat: commandOutput("/usr/sbin/netstat", ["-rn", "-f", "inet"]),
+                    ifconfig: commandOutput("/sbin/ifconfig", [])
+                ) { uplink = true; break }
                 Thread.sleep(forTimeInterval: 2)
             }
             if !uplink {

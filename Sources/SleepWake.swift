@@ -83,7 +83,7 @@ func commandOutput(_ path: String, _ arguments: [String]) -> String {
 
 /// INCY TUN mode uses a fake-IP utun in 198.18.0.0/15; the route helper keys
 /// on its 198.18.0.2 address.
-func clientTunnelPresent(ifconfig: String) -> Bool {
+func incyTunnelPresent(ifconfig: String) -> Bool {
     var iface = ""
     for line in ifconfig.split(separator: "\n") {
         if let first = line.first, !first.isWhitespace {
@@ -93,6 +93,23 @@ func clientTunnelPresent(ifconfig: String) -> Bool {
         let fields = line.split(whereSeparator: { $0.isWhitespace })
         if iface.hasPrefix("utun"), fields.count > 1, fields[0] == "inet",
            fields[1].hasPrefix("198.18.") || fields[1].hasPrefix("198.19.") {
+            return true
+        }
+    }
+    return false
+}
+
+/// INCY TUN (198.18.0.0/15) or Happ TUN (169.254.10.0/24) on a utun interface.
+func clientTunnelPresent(ifconfig: String) -> Bool {
+    var iface = ""
+    for line in ifconfig.split(separator: "\n") {
+        if let first = line.first, !first.isWhitespace {
+            iface = String(line.prefix { $0 != ":" })
+            continue
+        }
+        let fields = line.split(whereSeparator: { $0.isWhitespace })
+        if iface.hasPrefix("utun"), fields.count > 1, fields[0] == "inet",
+           fields[1].hasPrefix("198.18.") || fields[1].hasPrefix("198.19.") || fields[1].hasPrefix("169.254.10.") {
             return true
         }
     }
@@ -112,6 +129,16 @@ func splitDefaultRoutesPresent(netstat: String) -> Bool {
 /// or Ethernet uplink is back, even while a VPN owns the primary default.
 func physicalDefaultRoutePresent(netstat: String) -> Bool {
     netstatRows(netstat).contains { $0[0] == "default" && !$0[3].hasPrefix("utun") }
+}
+
+/// Stronger uplink check: the non-tunnel interface owning the default route
+/// must also carry a live IPv4 address. Avoids firing right after wake while
+/// macOS still holds a stale pre-sleep route for an interface whose IP dropped.
+func livePhysicalUplinkPresent(netstat: String, ifconfig: String) -> Bool {
+    let live = liveInterfaces(ifconfig: ifconfig)
+    return netstatRows(netstat).contains { row in
+        row[0] == "default" && !row[3].hasPrefix("utun") && live.contains(String(row[3]))
+    }
 }
 
 func exitNodeTarget(of status: TSStatus?) -> String? {
@@ -211,20 +238,27 @@ extension AppDelegate {
         waitingForUplink = true
         if !trackingMenu { rebuildMenu(status: currentStatus) }
         DispatchQueue.global(qos: .userInitiated).async {
-            // Starting Tailscale before Wi-Fi/Ethernet returns recreates the loop
-            // this cycle avoids, and only produces a false failure. A hotspot may
-            // need a manual join minutes later, so wait without a deadline; a new
+            // Let macOS flush stale pre-sleep interface addresses before probing.
+            Thread.sleep(forTimeInterval: 3)
+            // Starting Tailscale before Wi-Fi/Ethernet actually has an IPv4
+            // address recreates the loop this cycle avoids. A hotspot may need
+            // a manual join minutes later, so wait without a deadline; a new
             // sleep or the user connecting by hand ends the wait.
-            while !physicalDefaultRoutePresent(netstat: commandOutput("/usr/sbin/netstat", ["-rn", "-f", "inet"])) {
+            while !livePhysicalUplinkPresent(
+                netstat: commandOutput("/usr/sbin/netstat", ["-rn", "-f", "inet"]),
+                ifconfig: commandOutput("/sbin/ifconfig", [])
+            ) {
                 guard self.reconnectStillPending(generation) else { return }
                 Thread.sleep(forTimeInterval: 3)
             }
+            guard self.reconnectStillPending(generation) else { return }
             DispatchQueue.main.async {
                 self.waitingForUplink = false
                 if !self.trackingMenu { self.rebuildMenu(status: self.currentStatus) }
             }
-            self.waitForClient(snapshot, timeout: 45)
-            // INCY reconnects to its server only after the link is up.
+            self.waitForClient(snapshot, generation: generation, timeout: 45)
+            guard self.reconnectStillPending(generation) else { return }
+            // INCY / Happ reconnects to its server only after the link is up.
             Thread.sleep(forTimeInterval: 3)
             self.finishReconnect(snapshot, generation: generation, holdingBusy: false)
         }
@@ -251,12 +285,13 @@ extension AppDelegate {
         }
     }
 
-    /// Waits for the INCY TUN / local proxy seen before sleep. Background thread
-    /// only. Gives up after `timeout` (the user may have switched modes) and
-    /// lets `up` try anyway.
-    func waitForClient(_ snapshot: ReconnectSnapshot, timeout: TimeInterval) {
+    /// Waits for the INCY/Happ TUN / local proxy seen before sleep. Background
+    /// thread only. Gives up after `timeout` (the user may have switched modes)
+    /// and lets `up` try anyway.
+    func waitForClient(_ snapshot: ReconnectSnapshot, generation: Int? = nil, timeout: TimeInterval) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+            if let generation = generation, !reconnectStillPending(generation) { return }
             let proxy = snapshot.proxyPort.map { isPortOpen($0) } ?? true
             let tunnel = !snapshot.clientTunnel || clientTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
             if proxy && tunnel { return }

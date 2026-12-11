@@ -54,15 +54,31 @@ exit node.
 
 ## Quick start
 
+### One-line install from GitHub Releases (recommended)
+
+Install `Tailbar.app` (and Homebrew `tailscale` if missing):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
+```
+
+If you use **INCY or Happ** and also want the optional bootstrap proxy wrapper
+and route helper installed/updated in one step (uses `sudo`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
+```
+
+### Manual DMG / ZIP install
+
 1. Install the Homebrew CLI/daemon: `brew install tailscale` and
-   `sudo brew services start tailscale`.
-2. Check that `tailscale --socket=/var/run/tailscaled.socket status` can reach
-   the daemon (the app uses Homebrew's absolute CLI path).
-3. Download `Tailbar-v0.6.0-macos-arm64.zip` from
-   [Releases](https://github.com/s1ttt/tailbar-macos/releases), unzip it,
-   and move `Tailbar.app` to Applications.
-4. Open the app. The first launch creates its menu bar icon; opening the app
-   again, or choosing **Open Tailbar**, shows the window. Turn on the
+   `sudo brew services start tailscale` (skip `brew services` if you install
+   the optional wrapper instead).
+2. Download `Tailbar-v0.7.0-macos-arm64.dmg` (or the `.zip`) from
+   [Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
+   `Tailbar.app` into **Applications**.
+3. Open **Tailbar**. The first launch creates its menu bar icon; opening the
+   app again, or choosing **Open Tailbar**, shows the window. Turn on the
    connection, complete Tailscale sign-in if prompted, and select an exit node
    if desired.
 
@@ -94,9 +110,10 @@ Tailbar reads status and runs Tailscale commands: the ones you choose, plus
 stopping Tailscale before sleep and restoring it afterwards. When network
 repair is on, it may also restart Wi-Fi. It never changes routes itself and
 needs no administrator rights. Closing the window keeps the interface in the
-menu bar. **Quit** exits the interface and leaves the daemon and the current
-VPN state as they are; the sleep and repair features then stop until Tailbar
-runs again. The optional bootstrap wrapper and route helper are separate
+menu bar. **Quit** disconnects Tailscale (`tailscale down`) and exits Tailbar;
+when using the optional bootstrap wrapper (`TAILBAR_FOLLOW_APP=1`, default),
+the wrapper also stops the background `tailscaled` process until Tailbar is
+opened again. The optional bootstrap wrapper and route helper are separate
 root-run services. Review their behavior in
 [Networking](docs/NETWORKING.md) before installing them.
 

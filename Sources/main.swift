@@ -238,6 +238,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var repairingNetwork = false
     var lastInternetProbe = Date.distantPast
     var sleepGeneration = 0
+    let launchDate = Date()
+    var startupRetryScheduled = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -300,8 +302,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let clients = ClientTransportStatus.runningClientsNow()
         DispatchQueue.global(qos: .userInitiated).async {
             let status = fetchStatus()
-            let prefs = fetchPrefs()
-            let profiles = fetchProfiles()
+            let prefs = status != nil ? fetchPrefs() : nil
+            let profiles = status != nil ? fetchProfiles() : []
             let port = [10808, 10809, 10820].first { self.isPortOpen($0) }
             let proxy = port.map { "\($0 == 10808 ? "INCY" : "Happ") · 127.0.0.1:\($0)" } ?? "не обнаружен"
             let route = self.readRouteStatus(status)
@@ -323,6 +325,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.applyIconUpdate(status: status)
                 self.updateDashboard()
                 self.refreshing = false
+                if status == nil && !self.terminating && !self.startupRetryScheduled && Date().timeIntervalSince(self.launchDate) < 15 {
+                    self.startupRetryScheduled = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self = self] in
+                        guard let self = self else { return }
+                        self.startupRetryScheduled = false
+                        self.refresh()
+                    }
+                }
                 if self.refreshAgain { self.refreshAgain = false; self.refresh() }
             }
         }
@@ -409,7 +419,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else {
             base = matrixIcon(.dim)
-            description = "Tailscale: unknown"
+            description = Date().timeIntervalSince(launchDate) < 15 ? "Tailscale: starting service…" : "Tailscale: unknown"
             stopAnimating()
         }
 
@@ -471,9 +481,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        let state = currentPrefs?.LoggedOut == true ? "NeedsLogin" : (status?.backendState ?? "Unknown")
+        let startingService = status == nil && Date().timeIntervalSince(launchDate) < 15
+        let state = currentPrefs?.LoggedOut == true ? "NeedsLogin" : (status?.backendState ?? (startingService ? "StartingService" : "Unknown"))
         let busy = loginInProgress || commandInProgress
-        let title = busy ? "Updating…" : (["Running": "Connected", "Stopped": "Disconnected", "Starting": "Connecting…", "NeedsLogin": "Needs login"][state] ?? state)
+        let title = busy ? "Updating…" : (["Running": "Connected", "Stopped": "Disconnected", "Starting": "Connecting…", "StartingService": "Starting service…", "NeedsLogin": "Needs login"][state] ?? state)
         let header = NSMenuItem()
         header.view = MenuConnectionHeader(state: title, connected: state == "Running",
             enabled: !busy && ["Running", "Stopped", "NeedsLogin"].contains(state)) { [weak self, weak menu] in
@@ -566,7 +577,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit", action: #selector(quitApp(_:)), keyEquivalent: "q")
         quit.target = self
-        quit.toolTip = "Quit the interface; VPN stays active"
+        quit.toolTip = "Disconnect Tailscale and quit Tailbar"
         menu.addItem(quit)
         statusItem.menu = menu
     }
