@@ -5,7 +5,23 @@ Homebrew CLI daemon, not a replacement for the official Tailscale GUI app.
 The pinned CLI and socket paths are `/opt/homebrew/opt/tailscale/bin/tailscale`
 and `/var/run/tailscaled.socket`.
 
-## Install the ordinary setup
+## Quick install from GitHub Releases
+
+The simplest way to install or upgrade on Apple Silicon macOS 15+:
+
+```sh
+# App only (checks SHA-256 and codesign, installs to /Applications/Tailbar.app)
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
+
+# App + optional Happ/INCY bootstrap wrapper and route helper (uses sudo)
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
+```
+
+You can also download `Tailbar-v0.7.0-macos-arm64.dmg` from
+[Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
+`Tailbar.app` into **Applications**.
+
+## Install the ordinary setup (manual)
 
 1. Install [Homebrew](https://brew.sh/) and Xcode Command Line Tools if needed.
 2. Install and start the Homebrew daemon:
@@ -21,13 +37,13 @@ and `/var/run/tailscaled.socket`.
    can coexist on disk, but it is a **different client**. Avoid running both
    VPN connections at once while diagnosing routes.
 
-3. Download `Tailbar-v0.6.0-macos-arm64.zip` and its `.sha256` file
+3. Download `Tailbar-v0.7.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.6.0-macos-arm64.zip.sha256
-   unzip Tailbar-v0.6.0-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.7.0-macos-arm64.zip.sha256
+   unzip Tailbar-v0.7.0-macos-arm64.zip
    ```
 
 4. Move `Tailbar.app` to `/Applications` in Finder, then open it.

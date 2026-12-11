@@ -8,6 +8,11 @@
     <array>
         <string>/usr/local/libexec/tailbar/tailscaled-wrapper.sh</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TAILBAR_FOLLOW_APP</key>
+        <string>1</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

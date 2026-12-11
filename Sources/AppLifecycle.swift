@@ -104,6 +104,32 @@ extension AppDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminating { return .terminateNow }
+        terminating = true
+        pendingReconnect = nil
+        workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        workspaceObservers.removeAll()
+        timer?.invalidate()
+        healthTimer?.invalidate()
+        stopAnimating()
+        eventRefresh?.cancel()
+        eventPipe?.fileHandleForReading.readabilityHandler = nil
+        if let process = eventProcess, process.isRunning { process.terminate() }
+
+        let state = currentStatus?.backendState
+        let shouldDisconnect = state == "Running" || state == "Starting"
+        guard shouldDisconnect else { return .terminateNow }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.takeTailscaleDown()
+            DispatchQueue.main.async {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         terminating = true
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
@@ -113,13 +139,13 @@ extension AppDelegate {
         stopAnimating()
         eventRefresh?.cancel()
         eventPipe?.fileHandleForReading.readabilityHandler = nil
-        // This is only our read-only subscription CLI, never the VPN daemon.
         if let process = eventProcess, process.isRunning { process.terminate() }
     }
 
     func updateDashboard() {
         dashboard?.model.transport = clientTransport
         dashboard?.model.networkHealth = networkHealth.line
+        dashboard?.model.startingService = currentStatus == nil && Date().timeIntervalSince(launchDate) < 15
         dashboard?.update(status: currentStatus, prefs: currentPrefs,
                           busy: loginInProgress || commandInProgress || repairingNetwork,
                           proxy: proxyStatus, route: routeStatus)

@@ -13,13 +13,28 @@ Tailbar сохраняет работоспособность сети посл�
 
 ## Быстрая установка
 
+### В одну команду из GitHub Releases (рекомендуется)
+
+Только приложение (обычный Homebrew `tailscaled`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
+```
+
+Приложение + опциональный wrapper для INCY/Happ и помощник маршрутов (потребует `sudo`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
+```
+
+### Вручную через DMG / ZIP
+
 1. Установите `brew install tailscale` и запустите службу:
-   `sudo brew services start tailscale`.
-2. Проверьте связь с демоном:
-   `/opt/homebrew/opt/tailscale/bin/tailscale --socket=/var/run/tailscaled.socket status`.
-3. Скачайте ZIP из [Releases](https://github.com/s1ttt/tailbar-macos/releases),
-   проверьте SHA-256 и перенесите `Tailbar.app` в «Программы».
-4. Откройте приложение. Первый запуск создаёт значок в менюбаре; повторное
+   `sudo brew services start tailscale` (если не ставите wrapper).
+2. Скачайте `Tailbar-v0.7.0-macos-arm64.dmg` (или `.zip`) из
+   [Releases](https://github.com/s1ttt/tailbar-macos/releases) и перетащите
+   `Tailbar.app` в «Программы».
+3. Откройте приложение. Первый запуск создаёт значок в менюбаре; повторное
    открытие или пункт **Open Tailbar** показывает окно. Включите
    Tailscale, пройдите вход и при необходимости выберите exit node.
 
@@ -111,10 +126,11 @@ Detect and repair a broken network automatically**, включено по умо
 Tailbar читает состояние и выполняет команды Tailscale: те, что выбрали вы,
 а также остановку Tailscale перед сном и возврат после пробуждения. При
 включённом ремонте сети оно может перезапустить Wi-Fi. Маршруты само не
-меняет, прав администратора не требует. Закрытие окна сохраняет менюбар и
-соединение. **Quit** завершает только интерфейс: фоновый `tailscaled` и
-текущее состояние VPN остаются как есть, но защита при сне и ремонт сети не
-работают, пока Tailbar не запущен.
+меняет, прав администратора не требует. Закрытие окна сохраняет менюбар и соединение. **Quit** отключает Tailscale
+(`tailscale down`) и закрывает Tailbar; при установленном wrapper
+(`TAILBAR_FOLLOW_APP=1` по умолчанию) фоновый процесс `tailscaled` также
+останавливается через пару секунд и снова запускается при следующем открытии
+Tailbar.
 
 ## Лицензия и товарные знаки
 
