@@ -42,15 +42,18 @@ jobs:
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "Release v$VERSION already exists"; exit 1; fi
       - name: Validate scripts and plists
         run: |
-          bash -n build.sh install.sh install-release.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
+          bash -n build.sh install.sh install-release.sh scripts/fetch-xray.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
           plutil -lint Resources/Info.plist launchd/*.plist
       - name: Build and test
         run: |
           ./build.sh
           test -x Tailbar.app/Contents/Library/HelperTools/TailbarHelper
+          test -x Tailbar.app/Contents/Library/HelperTools/xray
+          test -f Tailbar.app/Contents/Resources/Licenses/Xray-LICENSE
           test -x Tailbar.app/Contents/Resources/Helper/tailscaled-wrapper.sh
           test -x Tailbar.app/Contents/Resources/Helper/tailscale-watchdog.sh
           test -f Tailbar.app/Contents/Resources/Helper/app.tailbar.helperd.plist
+          Tailbar.app/Contents/Library/HelperTools/xray version
           plutil -lint Tailbar.app/Contents/Resources/Helper/app.tailbar.helperd.plist
           codesign --verify --deep --strict Tailbar.app
           ./Tailbar.app/Contents/MacOS/Tailbar --self-test
