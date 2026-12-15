@@ -35,6 +35,10 @@ enum XrayFormatting {
 
     static func trafficLine(for info: XraySubscriptionUserInfo?) -> String? {
         guard let info else { return nil }
+        if let total = info.total, total == 0 {
+            if let used = info.used { return "Used \(size(used)) · Unlimited" }
+            return "Unlimited"
+        }
         if let used = info.used, let total = info.total {
             var line = "Used \(size(used)) of \(size(total))"
             if let remaining = info.remaining {
@@ -103,7 +107,11 @@ enum XrayAutoUpdatePolicy {
         let lastUpdate = subscription.updatedAt ?? .distantPast
         let lastTry = lastAttempt ?? .distantPast
         let lastActivity = max(lastUpdate, lastTry)
-        return now.timeIntervalSince(lastActivity) >= interval
+        // After a failed refresh retry sooner (5 minutes) instead of waiting a
+        // full 24h interval; successful refreshes keep the configured interval.
+        let failedAttempt = lastTry > lastUpdate
+        let delay = failedAttempt ? min(minimumInterval, interval) : interval
+        return now.timeIntervalSince(lastActivity) >= delay
     }
 
     static func dueSubscriptions(in subscriptions: [XraySubscription],
