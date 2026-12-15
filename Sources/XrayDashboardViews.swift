@@ -271,11 +271,11 @@ struct XrayDetailsView: View {
     private var importSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Import").font(.headline)
-            Text("Paste a share URI (vless, vmess, trojan, ss, hy2, socks, http) or Xray JSON, or import a .json / .txt file.")
+            Text("Paste a share URI (vless, vmess, trojan, ss, hy2, socks, http), Xray JSON, or an http(s) subscription URL; files can be .json / .txt.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ZStack(alignment: .topLeading) {
                 if model.xrayImportText.isEmpty {
-                    Text("URI or JSON…")
+                    Text("URI, JSON, or subscription URL…")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 9)
@@ -291,7 +291,11 @@ struct XrayDetailsView: View {
             HStack(spacing: 8) {
                 Button("Paste from Clipboard") {
                     if let text = NSPasteboard.general.string(forType: .string) {
-                        model.xrayImportText = text
+                        if let url = XraySubscriptionClient.detectSubscriptionURL(in: text) {
+                            model.onXrayAddSubscription?(url, "", XrayAutoUpdatePolicy.defaultInterval)
+                        } else {
+                            model.xrayImportText = text
+                        }
                     }
                 }
                 Button("Import Text") {
@@ -460,6 +464,19 @@ struct XrayDetailsView: View {
             Toggle("Start Xray automatically at launch", isOn: Binding(get: { model.xrayData.autoConnect }, set: {
                 model.onXraySetAutoConnect?($0)
             }))
+            Toggle("Send HWID to subscription server", isOn: Binding(get: { model.xrayData.sendHWID }, set: {
+                model.onXraySetSendHWID?($0)
+            }))
+            Text("Sends a stable per-install device ID as X-HWID (plus macOS device headers) when fetching subscriptions. Enable this for panels with an HWID device limit; refresh an existing subscription to apply the change.")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !model.xrayData.hwid.isEmpty {
+                Text("Device ID: \(model.xrayData.hwid)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             Text("Auto-update checks each subscription on its interval while Tailbar is open. The minimum interval is 5 minutes. When Xray is off, Tailscale runs on its own as before.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

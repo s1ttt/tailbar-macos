@@ -17,6 +17,10 @@ struct XrayStoreData: Codable, Equatable {
     var selectedProfileID: String?
     var autoConnect: Bool
     var pingSettings: XrayPingSettings
+    /// Send a stable per-install device ID as `X-HWID` (plus device metadata
+    /// headers) when fetching subscriptions. Needed by panels with HWID limits.
+    var sendHWID: Bool
+    var hwid: String
 
     init(schemaVersion: Int = XrayStoreData.currentSchemaVersion,
          subscriptions: [XraySubscription] = [],
@@ -24,7 +28,9 @@ struct XrayStoreData: Codable, Equatable {
          importedConfigs: [XrayImportedConfig] = [],
          selectedProfileID: String? = nil,
          autoConnect: Bool = false,
-         pingSettings: XrayPingSettings = .default) {
+         pingSettings: XrayPingSettings = .default,
+         sendHWID: Bool = true,
+         hwid: String = UUID().uuidString.lowercased()) {
         self.schemaVersion = schemaVersion
         self.subscriptions = subscriptions
         self.profiles = profiles
@@ -32,6 +38,8 @@ struct XrayStoreData: Codable, Equatable {
         self.selectedProfileID = selectedProfileID
         self.autoConnect = autoConnect
         self.pingSettings = pingSettings
+        self.sendHWID = sendHWID
+        self.hwid = hwid
     }
 
     enum CodingKeys: String, CodingKey {
@@ -42,6 +50,8 @@ struct XrayStoreData: Codable, Equatable {
         case selectedProfileID
         case autoConnect
         case pingSettings
+        case sendHWID
+        case hwid
     }
 
     init(from decoder: Decoder) throws {
@@ -55,6 +65,8 @@ struct XrayStoreData: Codable, Equatable {
         autoConnect = try container.decodeIfPresent(Bool.self, forKey: .autoConnect) ?? false
         let decodedPingSettings = (try? container.decodeIfPresent(XrayPingSettings.self, forKey: .pingSettings)) ?? .default
         pingSettings = decodedPingSettings.sanitized()
+        sendHWID = try container.decodeIfPresent(Bool.self, forKey: .sendHWID) ?? true
+        hwid = try container.decodeIfPresent(String.self, forKey: .hwid) ?? ""
     }
 
     func encode(to encoder: Encoder) throws {
@@ -66,6 +78,8 @@ struct XrayStoreData: Codable, Equatable {
         try container.encodeIfPresent(selectedProfileID, forKey: .selectedProfileID)
         try container.encode(autoConnect, forKey: .autoConnect)
         try container.encode(pingSettings.sanitized(), forKey: .pingSettings)
+        try container.encode(sendHWID, forKey: .sendHWID)
+        try container.encode(hwid, forKey: .hwid)
     }
 }
 
