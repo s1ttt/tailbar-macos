@@ -173,6 +173,7 @@ func runInterfaceSelfTests() {
           "helper action button title is stable")
     runXraySelfTests()
     runXrayHelperSelfTests()
+    runXrayNetworkSelfTests()
     runXrayUISelfTests()
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }
