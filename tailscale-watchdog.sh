@@ -35,6 +35,47 @@ exit_dns_installed=false
 saved_uplink_gw=""
 saved_uplink_if=""
 
+# Xray outer-tunnel coordination (PR7). The helper writes state.json; this
+# watchdog owns routes for Xray TUN + Tailscale utun and the routes-ready
+# heartbeat marker read by tailscaled-wrapper.sh / the guard.
+XRAY_STATE_DIR="${TAILBAR_XRAY_STATE_DIR:-/Library/Application Support/Tailbar/xray}"
+XRAY_STATE_FILE="$XRAY_STATE_DIR/state.json"
+XRAY_MARKER_FILE="$XRAY_STATE_DIR/routes-ready.json"
+XRAY_STALE_FILE="$XRAY_STATE_DIR/stale-state.json"
+XRAY_PREFIXES4="1.0.0.0/8 2.0.0.0/7 4.0.0.0/6 8.0.0.0/5 16.0.0.0/4 32.0.0.0/3 64.0.0.0/2 128.0.0.0/1"
+xray_enabled=false
+xray_state=""
+xray_was_active=false
+xray_tun=""
+xray_gw4=""
+xray_gw6=""
+xray_tun_first_seen=0
+owned_xray_default_if=""
+owned_xray_scoped_default_if=""
+xray_scoped_default_failed_if=""
+owned_xray_host_routes=""
+owned_xray_host_if=""
+owned_xray_gw=""
+owned_xray_redirected=""
+owned_xray_redirected_if=""
+owned_xray_exit_halves=""
+owned_xray_exit_if=""
+owned_xray_scoped_physical_if=""
+owned_xray_tailnet6_added=""
+removed_incy_default_if=""
+removed_happ_default_if=""
+xray_conflict_routes_removed=false
+xray_conflicted_happ_if=""
+xray_conflicted_incy_if=""
+xray_conflict_log=0
+last_xray_host_sync=0
+xray_ts_if_cached=""
+xray_ts_state_cached=""
+xray_exit_id_cached=""
+xray_unreadable_ticks=0
+xray_reinstall_streak=0
+xray_now=0
+
 log() {
   echo "$(date '+%F %T') [tailbar-watchdog] $*"
 }
@@ -245,7 +286,7 @@ EOF
   fi
   exit_dns_installed=false
 }
-cleanup() {
+cleanup_legacy() {
   remove_exit_dns
   for prefix in $owned_happ_routes; do
     if [ -z "$owned_if" ] || [ "$(prefix_route_if "$prefix" || true)" != "$owned_if" ]; then
@@ -298,7 +339,639 @@ cleanup() {
   fi
   scoped_default_failed_if=""
 }
+
+# ============================================================================
+# Xray outer tunnel routing / fail-closed coordination (PR7)
+# ============================================================================
+
+xray_state_field() {
+  /usr/bin/plutil -extract "$1" raw -o - "$XRAY_STATE_FILE" 2>/dev/null
+}
+
+read_xray_state() {
+  xray_enabled=false
+  xray_state=""
+  xray_gw4=""
+  xray_gw6=""
+  if [ -f "$XRAY_STATE_FILE" ]; then
+    local enabled st gw4 gw6
+    enabled="$(xray_state_field enabled || true)"
+    st="$(xray_state_field state || true)"
+    xray_state="$st"
+    if [ "$enabled" = "true" ] && [ "$st" != "disabled" ] && [ -n "$st" ]; then
+      xray_enabled=true
+    fi
+    gw4="$(/usr/bin/plutil -extract tun.ipv4Gateways.0 raw -o - "$XRAY_STATE_FILE" 2>/dev/null || true)"
+    gw6="$(/usr/bin/plutil -extract tun.ipv6Gateways.0 raw -o - "$XRAY_STATE_FILE" 2>/dev/null || true)"
+    xray_gw4="$gw4"
+    xray_gw6="$gw6"
+  fi
+}
+
+strip_cidr() {
+  printf '%s' "${1%%/*}"
+}
+
+next_ipv4_addr() {
+  local a b c d
+  local IFS=.
+  set -- $1
+  [ $# -eq 4 ] || return 1
+  a="$1"; b="$2"; c="$3"; d="$4"
+  d=$((d + 1))
+  if [ "$d" -ge 256 ]; then d=0; c=$((c + 1)); fi
+  if [ "$c" -ge 256 ]; then c=0; b=$((b + 1)); fi
+  if [ "$b" -ge 256 ]; then b=0; a=$((a + 1)); fi
+  echo "$a.$b.$c.$d"
+}
+
+detect_xray_tun_with_gateways() {
+  local raw_gw4="${1:-}" raw_gw6="${2:-}"
+  local gw4_addr gw6_addr local4 lc_gw6 iface info token lc
+  if [ -z "$raw_gw4" ] && [ -z "$raw_gw6" ]; then
+    raw_gw4="172.19.0.1/30"
+    raw_gw6="fdfe:dcba:9876::1/126"
+  fi
+  gw4_addr="$(strip_cidr "$raw_gw4")"
+  gw6_addr="$(strip_cidr "$raw_gw6")"
+  local4=""
+  if [ -n "$gw4_addr" ]; then local4="$(next_ipv4_addr "$gw4_addr" || true)"; fi
+  lc_gw6="$(printf '%s' "$gw6_addr" | tr 'A-F' 'a-f')"
+  for iface in $(/sbin/ifconfig -l); do
+    case "$iface" in utun*) ;; *) continue ;; esac
+    info="$(/sbin/ifconfig "$iface" 2>/dev/null || true)"
+    [ -n "$info" ] || continue
+    token="$(printf '%s\n' "$info" | awk -v gw4="$gw4_addr" -v local4="$local4" -v gw6="$lc_gw6" '
+      ($1 == "inet" || $1 == "inet6") {
+        for (i = 2; i <= NF; i++) {
+          t = $i
+          if (t == "-->" || t == "netmask" || t == "prefixlen") continue
+          sub(/%[^ ]+$/, "", t)
+          sub(/\/[0-9]+$/, "", t)
+          t = tolower(t)
+          if ((gw4 != "" && t == gw4) || (local4 != "" && t == local4) || (gw6 != "" && t == gw6)) {
+            print "match"; exit
+          }
+        }
+      }')"
+    if [ "$token" = "match" ]; then
+      echo "$iface"
+      return 0
+    fi
+  done
+  return 1
+}
+
+detect_xray_tun() {
+  detect_xray_tun_with_gateways "$xray_gw4" "$xray_gw6"
+}
+
+detect_client_tuns_xray() {
+  happ_tun=false
+  happ_if=""
+  incy_tun=false
+  incy_if=""
+  local iface
+  for iface in $(/sbin/ifconfig -l); do
+    case "$iface" in
+      utun*)
+        if /sbin/ifconfig "$iface" 2>/dev/null | awk '$1=="inet" && $2=="198.18.0.2" {found=1} END {exit !found}'; then
+          incy_tun=true
+          incy_if="$iface"
+        elif /sbin/ifconfig "$iface" 2>/dev/null | awk '$1=="inet" && $2 ~ /^169\.254\.10\./ {found=1} END {exit !found}'; then
+          happ_tun=true
+          happ_if="$iface"
+        fi ;;
+    esac
+  done
+}
+
+physical_unscoped_default_exists() {
+  /usr/sbin/netstat -rn -f inet | awk '
+    $1 == "default" && $2 ~ /^[0-9.]+$/ && $3 !~ /I/ && $4 !~ /^utun/ {found=1}
+    END {exit !found}'
+}
+
+unscoped_default_via_if() {
+  /usr/sbin/netstat -rn -f inet | awk -v iface="$1" '
+    $1 == "default" && $3 !~ /I/ && $4 == iface {found=1}
+    END {exit !found}'
+}
+
+delete_default_via_if() {
+  local iface="$1"
+  /sbin/route -n delete default -interface "$iface" >/dev/null 2>&1 \
+    || /sbin/route -n delete -net default -interface "$iface" >/dev/null 2>&1
+}
+
+set_route_prefix_if() {
+  local prefix="$1" iface="$2"
+  if /sbin/route -n change -net "$prefix" -interface "$iface" >/dev/null 2>&1; then
+    return 0
+  fi
+  /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+  /sbin/route -n add -net "$prefix" -interface "$iface" >/dev/null 2>&1
+}
+
+set_route_prefix_gateway() {
+  local prefix="$1" gw="$2" iface="$3"
+  if [ -n "$gw" ] && /sbin/route -n change -net "$prefix" "$gw" >/dev/null 2>&1; then
+    return 0
+  fi
+  /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+  if [ -n "$gw" ]; then
+    /sbin/route -n add -net "$prefix" "$gw" >/dev/null 2>&1
+  else
+    /sbin/route -n add -net "$prefix" -interface "$iface" >/dev/null 2>&1
+  fi
+}
+
+write_xray_marker() {
+  local iface="$1" ts="$2" tmp
+  tmp="$XRAY_MARKER_FILE.tmp.$$"
+  (
+    umask 077
+    mkdir -p "$XRAY_STATE_DIR" 2>/dev/null || true
+    printf '{"version":1,"xrayInterface":"%s","updatedAt":%s}\n' "$iface" "$ts" > "$tmp"
+  ) 2>/dev/null || return 1
+  mv -f "$tmp" "$XRAY_MARKER_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+  chmod 600 "$XRAY_MARKER_FILE" 2>/dev/null || true
+  return 0
+}
+
+remove_conflicting_tun_routes() {
+  local prefix cur_if iff now
+  now=$(date +%s)
+  if $happ_tun || $incy_tun; then
+    if [ $((now - xray_conflict_log)) -ge 60 ]; then
+      xray_conflict_log=$now
+      log "xray/client TUN conflict: Happ=${happ_if:-none} INCY=${incy_if:-none}; Xray outer has priority"
+    fi
+  fi
+  for prefix in $XRAY_PREFIXES4; do
+    cur_if="$(prefix_route_if "$prefix" || true)"
+    [ -n "$cur_if" ] || continue
+    if [ -n "${happ_if:-}" ] && [ "$cur_if" = "$happ_if" ]; then
+      if /sbin/route -n delete -net "$prefix" >/dev/null 2>&1; then
+        xray_conflict_routes_removed=true
+        xray_conflicted_happ_if="$happ_if"
+      fi
+    elif [ -n "${incy_if:-}" ] && [ "$cur_if" = "$incy_if" ]; then
+      if /sbin/route -n delete -net "$prefix" >/dev/null 2>&1; then
+        xray_conflict_routes_removed=true
+        xray_conflicted_incy_if="$incy_if"
+      fi
+    fi
+  done
+  for iff in "${happ_if:-}" "${incy_if:-}"; do
+    [ -n "$iff" ] || continue
+    if /usr/sbin/netstat -rn -f inet | awk -v i="$iff" '$1 == "default" && $4 == i {found=1} END {exit !found}'; then
+      if /sbin/route -n delete default -interface "$iff" >/dev/null 2>&1; then
+        if [ "$iff" = "${incy_if:-}" ]; then
+          removed_incy_default_if="$iff"
+          log "xray/INCY conflict: removed INCY default route ($iff)"
+        else
+          removed_happ_default_if="$iff"
+          log "xray/Happ conflict: removed Happ default route ($iff)"
+        fi
+      fi
+    fi
+  done
+}
+
+restore_conflicting_client_routes() {
+  local prefix iff
+  detect_client_tuns_xray || true
+  if [ -n "$removed_incy_default_if" ] && iface_has_ipv4 "$removed_incy_default_if"; then
+    if ! /usr/sbin/netstat -rn -f inet | awk -v i="$removed_incy_default_if" '$1 == "default" && $4 == i {found=1} END {exit !found}'; then
+      /sbin/route -n add default -interface "$removed_incy_default_if" >/dev/null 2>&1 \
+        && log "restored INCY default route ($removed_incy_default_if)"
+    fi
+  fi
+  if [ -n "$removed_happ_default_if" ] && iface_has_ipv4 "$removed_happ_default_if"; then
+    if ! /usr/sbin/netstat -rn -f inet | awk -v i="$removed_happ_default_if" '$1 == "default" && $4 == i {found=1} END {exit !found}'; then
+      /sbin/route -n add default -interface "$removed_happ_default_if" >/dev/null 2>&1 \
+        && log "restored Happ default route ($removed_happ_default_if)"
+    fi
+  fi
+  if $xray_conflict_routes_removed; then
+    for iff in "$xray_conflicted_happ_if" "$xray_conflicted_incy_if"; do
+      [ -n "$iff" ] || continue
+      if ! iface_has_ipv4 "$iff"; then continue; fi
+      for prefix in $XRAY_PREFIXES4; do
+        if [ -z "$(prefix_route_if "$prefix" || true)" ]; then
+          if [ "$iff" = "$xray_conflicted_happ_if" ]; then
+            /sbin/route -n add -net "$prefix" 169.254.10.1 >/dev/null 2>&1 || true
+          else
+            /sbin/route -n add -net "$prefix" -interface "$iff" >/dev/null 2>&1 || true
+          fi
+        fi
+      done
+      log "restored conflicting client routes via $iff"
+    done
+  fi
+  removed_incy_default_if=""
+  removed_happ_default_if=""
+  xray_conflict_routes_removed=false
+  xray_conflicted_happ_if=""
+  xray_conflicted_incy_if=""
+}
+
+cleanup_xray_routes() {
+  local had_default="" prefix half ip
+  rm -f "$XRAY_MARKER_FILE" 2>/dev/null || true
+  for prefix in $owned_xray_redirected; do
+    if [ -n "$owned_xray_redirected_if" ] && [ "$(prefix_route_if "$prefix" || true)" = "$owned_xray_redirected_if" ]; then
+      /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+      log "xray: removed redirected $prefix via $owned_xray_redirected_if"
+    fi
+  done
+  owned_xray_redirected=""
+  owned_xray_redirected_if=""
+  for half in $owned_xray_exit_halves; do
+    if [ -n "$owned_xray_exit_if" ] && [ "$(exact_half_if "$half")" = "$owned_xray_exit_if" ]; then
+      /sbin/route -n delete -net "$half" -interface "$owned_xray_exit_if" >/dev/null 2>&1 \
+        || /sbin/route -n delete -net "$half" >/dev/null 2>&1 || true
+      log "xray: removed exit-node $half via $owned_xray_exit_if"
+    fi
+  done
+  owned_xray_exit_halves=""
+  owned_xray_exit_if=""
+  if [ -n "$owned_xray_host_if" ] && [ -n "$owned_xray_host_routes" ]; then
+    for ip in $owned_xray_host_routes; do
+      /sbin/route -n delete -host -ifscope "$owned_xray_host_if" "$ip" >/dev/null 2>&1 || true
+    done
+    log "xray: removed Tailscale endpoint routes via $owned_xray_host_if"
+  fi
+  owned_xray_host_routes=""
+  owned_xray_host_if=""
+  owned_xray_gw=""
+  last_xray_host_sync=0
+  if [ -n "$owned_xray_scoped_default_if" ]; then
+    /sbin/route -n delete -ifscope "$owned_xray_scoped_default_if" default >/dev/null 2>&1 || true
+    log "xray: removed interface-scoped default via $owned_xray_scoped_default_if"
+    owned_xray_scoped_default_if=""
+  fi
+  xray_scoped_default_failed_if=""
+  if [ -n "$owned_xray_default_if" ]; then
+    had_default="$owned_xray_default_if"
+    if delete_default_via_if "$owned_xray_default_if"; then
+      log "xray: removed default route via $owned_xray_default_if"
+    else
+      log "xray: could not remove default route via $owned_xray_default_if"
+    fi
+    owned_xray_default_if=""
+  fi
+  if [ -n "$owned_xray_scoped_physical_if" ] || [ -n "$had_default" ]; then
+    if ! physical_unscoped_default_exists; then
+      restore_physical_default || true
+    fi
+  fi
+  if [ -n "$owned_xray_scoped_physical_if" ]; then
+    /sbin/route -n delete -ifscope "$owned_xray_scoped_physical_if" default >/dev/null 2>&1 || true
+    log "xray: removed interface-scoped physical default via $owned_xray_scoped_physical_if"
+    owned_xray_scoped_physical_if=""
+  fi
+  xray_tun_first_seen=0
+  xray_reinstall_streak=0
+}
+
+cleanup() {
+  cleanup_legacy
+  cleanup_xray_routes
+}
+
+demote_physical_unscoped_default() {
+  if [ -n "${saved_uplink_if:-}" ] && [ -n "${saved_uplink_gw:-}" ]; then
+    if /usr/sbin/netstat -rn -f inet | awk -v i="$saved_uplink_if" '$1 == "default" && $2 ~ /^[0-9.]+$/ && $3 !~ /I/ && $4 == i {found=1} END {exit !found}'; then
+      if /sbin/route -n delete default "$saved_uplink_gw" >/dev/null 2>&1; then
+        log "xray: demoted physical default via $saved_uplink_gw ($saved_uplink_if) to interface scope"
+      fi
+    fi
+  fi
+}
+
+install_xray_default() {
+  local iface="$1" gw="$2" added=false
+  [ -n "$iface" ] || return 0
+  if [ -z "$owned_xray_default_if" ]; then
+    # Keep a scoped copy on the physical uplink for Xray's own IP_BOUND_IF
+    # sockets before touching the unscoped default route.
+    if [ -z "$owned_xray_scoped_physical_if" ] && [ -n "${saved_uplink_if:-}" ] && [ -n "${saved_uplink_gw:-}" ] && iface_has_ipv4 "$saved_uplink_if"; then
+      if ! has_scoped_default "$saved_uplink_if"; then
+        if /sbin/route -n add -ifscope "$saved_uplink_if" default "$saved_uplink_gw" >/dev/null 2>&1; then
+          owned_xray_scoped_physical_if="$saved_uplink_if"
+          log "xray: added interface-scoped physical default via $saved_uplink_gw ($saved_uplink_if)"
+        fi
+      fi
+    fi
+    if /sbin/route -n add default -interface "$iface" >/dev/null 2>&1; then
+      added=true
+      log "xray: installed default route via Xray TUN $iface"
+    else
+      # Some macOS versions reject a second unscoped default route; demote the
+      # physical default to scoped (already copied above) and retry.
+      demote_physical_unscoped_default
+      if /sbin/route -n add default -interface "$iface" >/dev/null 2>&1; then
+        added=true
+        log "xray: installed default route via Xray TUN $iface"
+      elif [ -n "$gw" ] && /sbin/route -n add default "$gw" >/dev/null 2>&1; then
+        added=true
+        log "xray: installed default route via Xray TUN gateway $gw ($iface)"
+      fi
+    fi
+    if [ "$added" = true ]; then
+      owned_xray_default_if="$iface"
+      demote_physical_unscoped_default
+    else
+      if ! physical_unscoped_default_exists; then restore_physical_default || true; fi
+      log "xray: failed to install default route via Xray TUN $iface"
+      return 1
+    fi
+  fi
+  if [ -n "$owned_xray_default_if" ] && ! unscoped_default_via_if "$owned_xray_default_if"; then
+    if /sbin/route -n add default -interface "$owned_xray_default_if" >/dev/null 2>&1; then
+      log "xray: restored missing default route via Xray TUN $owned_xray_default_if"
+    elif [ -n "$gw" ] && /sbin/route -n add default "$gw" >/dev/null 2>&1; then
+      log "xray: restored missing default route via $gw"
+    fi
+  fi
+  return 0
+}
+
+install_xray_scoped_default() {
+  local iface="$1" gw="$2"
+  [ -n "$iface" ] || return 0
+  if [ -n "$owned_xray_scoped_default_if" ]; then return 0; fi
+  if has_scoped_default "$iface"; then return 0; fi
+  if [ -n "$gw" ] && /sbin/route -n add -ifscope "$iface" default "$gw" >/dev/null 2>&1; then
+    owned_xray_scoped_default_if="$iface"
+    xray_scoped_default_failed_if=""
+    log "xray: installed interface-scoped default via $gw ($iface) for tailscaled underlay"
+  elif /sbin/route -n add -ifscope "$iface" default -interface "$iface" >/dev/null 2>&1; then
+    owned_xray_scoped_default_if="$iface"
+    xray_scoped_default_failed_if=""
+    log "xray: installed interface-scoped default via $iface for tailscaled underlay"
+  elif [ "$xray_scoped_default_failed_if" != "$iface" ]; then
+    xray_scoped_default_failed_if="$iface"
+    log "xray: failed to install interface-scoped default via $iface"
+  fi
+}
+
+sync_tailscale_host_routes_xray() {
+  local iface="$1" gw="$2"
+  local endpoints current desired ip added removed new_list
+  endpoints="$(collect_tailscale_endpoints || true)"
+  [ -n "$endpoints" ] || return 0
+  current="$(/usr/sbin/netstat -rn -f inet | awk -v iface="$iface" '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/32)?$/ && $3 ~ /I/ && $4 == iface {sub(/\/32$/, "", $1); print $1}')"
+  current=" $(echo $current) "
+  desired=" $(echo $endpoints) "
+  new_list=""
+  added=0
+  for ip in $endpoints; do
+    case "$current" in
+      *" $ip "*) new_list="$new_list $ip" ;;
+      *)
+        if { [ -n "$gw" ] && /sbin/route -n add -host -ifscope "$iface" "$ip" "$gw" >/dev/null 2>&1; } \
+          || /sbin/route -n add -host -ifscope "$iface" "$ip" -interface "$iface" >/dev/null 2>&1; then
+          new_list="$new_list $ip"
+          added=$((added + 1))
+        fi ;;
+    esac
+  done
+  removed=0
+  for ip in $owned_xray_host_routes; do
+    case "$desired" in
+      *" $ip "*) ;;
+      *)
+        if [ "$(scoped_host_route_if "$ip" || true)" = "$iface" ]; then
+          /sbin/route -n delete -host -ifscope "$iface" "$ip" >/dev/null 2>&1 || true
+          removed=$((removed + 1))
+        fi ;;
+    esac
+  done
+  owned_xray_host_routes="$new_list"
+  owned_xray_host_if="$iface"
+  owned_xray_gw="$gw"
+  if [ "$added" -gt 0 ] || [ "$removed" -gt 0 ]; then
+    log "xray: updated Tailscale endpoint routes via $iface (+$added/-$removed)"
+  fi
+}
+
+ensure_xray_tailnet_routes() {
+  local ts_if="$1" cur_if
+  [ -n "$ts_if" ] || return 0
+  cur_if="$(/usr/sbin/netstat -rn -f inet | awk '$1 == "100.64/10" || $1 == "100.64.0.0/10" {print $4; exit}')"
+  if [ -z "$cur_if" ]; then
+    if /sbin/route -n add -net 100.64.0.0/10 -interface "$ts_if" >/dev/null 2>&1; then
+      log "xray: pinned 100.64.0.0/10 via Tailscale $ts_if"
+    fi
+  elif [ "$cur_if" != "$ts_if" ]; then
+    if /sbin/route -n change -net 100.64.0.0/10 -interface "$ts_if" >/dev/null 2>&1; then
+      log "xray: re-pinned 100.64.0.0/10 via Tailscale $ts_if (was $cur_if)"
+    fi
+  fi
+  cur_if="$(/usr/sbin/netstat -rn -f inet6 | awk '$1 == "fd7a:115c:a1e0::/48" || $1 == "fd7a:115c:a1e0::" {print $4; exit}')"
+  if [ -z "$cur_if" ]; then
+    if /sbin/route -n add -inet6 -net fd7a:115c:a1e0:: -prefixlen 48 -interface "$ts_if" >/dev/null 2>&1; then
+      owned_xray_tailnet6_added="$ts_if"
+      log "xray: pinned fd7a:115c:a1e0::/48 via Tailscale $ts_if"
+    fi
+  elif [ "$cur_if" != "$ts_if" ]; then
+    if /sbin/route -n change -inet6 -net fd7a:115c:a1e0:: -prefixlen 48 -interface "$ts_if" >/dev/null 2>&1; then
+      log "xray: re-pinned fd7a:115c:a1e0::/48 via Tailscale $ts_if (was $cur_if)"
+    fi
+  fi
+}
+
+xray_prefix_is_owned() {
+  case " $owned_xray_redirected " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+redirect_xray_prefixes_to_ts() {
+  local ts_if="$1" exit_id="$2" prefix cur_if
+  for prefix in $XRAY_PREFIXES4; do
+    cur_if="$(prefix_route_if "$prefix" || true)"
+    if [ "$cur_if" != "$ts_if" ]; then
+      if set_route_prefix_if "$prefix" "$ts_if"; then
+        case " $owned_xray_redirected " in *" $prefix "*) ;; *) owned_xray_redirected="$owned_xray_redirected $prefix" ;; esac
+        owned_xray_redirected_if="$ts_if"
+        log "xray: redirected $prefix via $ts_if for exit node $exit_id"
+      fi
+    fi
+  done
+  cur_if="$(exact_half_if 0.0.0.0/1 || true)"
+  if [ "$cur_if" != "$ts_if" ]; then
+    if set_route_prefix_if 0.0.0.0/1 "$ts_if"; then
+      case " $owned_xray_exit_halves " in *" 0.0.0.0/1 "*) ;; *) owned_xray_exit_halves="$owned_xray_exit_halves 0.0.0.0/1" ;; esac
+      owned_xray_exit_if="$ts_if"
+      log "xray: installed 0.0.0.0/1 via $ts_if for exit node $exit_id"
+    fi
+  fi
+}
+
+restore_xray_prefixes() {
+  local ts_if="${1:-}" exit_id="${2:-}"
+  : "$ts_if" "$exit_id"
+  local prefix cur_if
+  for prefix in $XRAY_PREFIXES4; do
+    cur_if="$(prefix_route_if "$prefix" || true)"
+    if [ "$cur_if" = "$xray_tun" ]; then continue; fi
+    if [ -z "$cur_if" ] && [ $((xray_now - xray_tun_first_seen)) -lt 3 ] && ! xray_prefix_is_owned "$prefix"; then
+      continue
+    fi
+    if set_route_prefix_gateway "$prefix" "$xray_gw4_addr" "$xray_tun"; then
+      log "xray: restored $prefix via Xray TUN $xray_tun"
+    fi
+  done
+  local half
+  for half in $owned_xray_exit_halves; do
+    if [ "$(exact_half_if "$half")" = "${owned_xray_exit_if:-$xray_tun}" ]; then
+      /sbin/route -n delete -net "$half" -interface "$owned_xray_exit_if" >/dev/null 2>&1 \
+        || /sbin/route -n delete -net "$half" >/dev/null 2>&1 || true
+      log "xray: removed exit-node $half via $owned_xray_exit_if"
+    fi
+  done
+  owned_xray_exit_halves=""
+  owned_xray_exit_if=""
+  owned_xray_redirected=""
+  owned_xray_redirected_if=""
+}
+
+run_xray_tick() {
+  local now="$1"
+  xray_now="$now"
+  local status st eid self_ip iface
+  xray_tun="$(detect_xray_tun || true)"
+  detect_client_tuns_xray || true
+  remove_conflicting_tun_routes
+
+  if [ "$xray_enabled" != true ]; then
+    cleanup_xray_routes
+    return 0
+  fi
+
+  if [ "$xray_state" != "running" ] || [ -z "$xray_tun" ]; then
+    cleanup_xray_routes
+    cleanup_legacy
+    return 0
+  fi
+
+  if [ "$xray_tun_first_seen" -eq 0 ]; then
+    xray_tun_first_seen=$now
+  fi
+  xray_gw4_addr="$(strip_cidr "$xray_gw4")"
+  xray_gw6_addr="$(strip_cidr "$xray_gw6")"
+
+  if [ -z "${saved_uplink_gw:-}" ] || [ -z "${saved_uplink_if:-}" ] || ! iface_has_ipv4 "$saved_uplink_if"; then
+    cleanup_xray_routes
+    return 0
+  fi
+
+  # Tailscale status is optional: Xray internet routing must still work when
+  # tailscaled is stopped/restarting. Cache the last valid status for one
+  # transient unreadable tick.
+  if [ -S "$SOCKET" ]; then
+    status=$(run_with_timeout 2 "$TS" --socket="$SOCKET" status --json 2>/dev/null || true)
+    if [ -n "$status" ]; then
+      st=$(printf '%s' "$status" | field BackendState || true)
+      eid=$(printf '%s' "$status" | field ExitNodeStatus.ID || true)
+      self_ip=$(printf '%s' "$status" | field Self.TailscaleIPs.0 || true)
+      if [ -n "$st" ]; then
+        xray_ts_state_cached="$st"
+        xray_exit_id_cached="$eid"
+        xray_ts_if_cached=""
+        if [ -n "$self_ip" ]; then
+          for iface in $(/sbin/ifconfig -l); do
+            case "$iface" in utun*)
+              if /sbin/ifconfig "$iface" 2>/dev/null | awk -v ip="$self_ip" '$1=="inet" && $2==ip {found=1} END {exit !found}'; then
+                xray_ts_if_cached="$iface"
+                break
+              fi ;;
+            esac
+          done
+        fi
+        xray_unreadable_ticks=0
+      else
+        xray_unreadable_ticks=$((xray_unreadable_ticks + 1))
+      fi
+    else
+      xray_unreadable_ticks=$((xray_unreadable_ticks + 1))
+    fi
+  else
+    xray_ts_if_cached=""
+    xray_ts_state_cached=""
+    xray_exit_id_cached=""
+    xray_unreadable_ticks=0
+  fi
+  if [ "$xray_unreadable_ticks" -ge 2 ]; then
+    xray_ts_if_cached=""
+    xray_ts_state_cached=""
+    xray_exit_id_cached=""
+  fi
+
+  local ts_running=false use_exit=false
+  if [ -n "$xray_ts_if_cached" ] && [ "$xray_ts_state_cached" = "Running" ]; then
+    ts_running=true
+  fi
+  if $ts_running && [ -n "$xray_exit_id_cached" ] && [ -n "$xray_ts_if_cached" ]; then
+    use_exit=true
+  fi
+
+  install_xray_default "$xray_tun" "$xray_gw4_addr" || true
+
+  if $use_exit; then
+    redirect_xray_prefixes_to_ts "$xray_ts_if_cached" "$xray_exit_id_cached"
+  else
+    restore_xray_prefixes
+  fi
+
+  if $ts_running; then
+    install_xray_scoped_default "$xray_tun" "$xray_gw4_addr"
+    if [ "$owned_xray_host_if" != "$xray_tun" ] || [ "$last_xray_host_sync" -eq 0 ] || [ $((now - last_xray_host_sync)) -ge 10 ]; then
+      sync_tailscale_host_routes_xray "$xray_tun" "$xray_gw4_addr"
+      last_xray_host_sync=$now
+    fi
+    ensure_xray_tailnet_routes "$xray_ts_if_cached"
+  fi
+
+  if $exit_dns_installed; then remove_exit_dns; fi
+  write_xray_marker "$xray_tun" "$now"
+}
+
+startup_cleanup_stale_xray() {
+  rm -f "$XRAY_MARKER_FILE" 2>/dev/null || true
+  if [ -f "$XRAY_STALE_FILE" ]; then
+    local gw4 gw6 stale_if
+    gw4="$(/usr/bin/plutil -extract tun.ipv4Gateways.0 raw -o - "$XRAY_STALE_FILE" 2>/dev/null || true)"
+    gw6="$(/usr/bin/plutil -extract tun.ipv6Gateways.0 raw -o - "$XRAY_STALE_FILE" 2>/dev/null || true)"
+    stale_if="$(detect_xray_tun_with_gateways "$gw4" "$gw6" || true)"
+    if [ -n "$stale_if" ]; then
+      delete_default_via_if "$stale_if" || true
+      /sbin/route -n delete -ifscope "$stale_if" default >/dev/null 2>&1 || true
+      log "stale startup: removed leftover Xray default routes via $stale_if"
+    fi
+    if ! physical_unscoped_default_exists; then
+      restore_physical_default || true
+    fi
+    rm -f "$XRAY_STALE_FILE" 2>/dev/null || true
+    log "stale startup: cleaned stale Xray state"
+  fi
+}
+
 trap 'cleanup; exit 0' TERM INT HUP
+
+if [ "${1:-}" = "--parse-state" ]; then
+  read_xray_state
+  detect_client_tuns_xray || true
+  xray_tun="$(detect_xray_tun || true)"
+  printf 'enabled=%s state=%s gw4=%s gw6=%s tun=%s happ=%s incy=%s\n' \
+    "$xray_enabled" "$xray_state" "${xray_gw4:-}" "${xray_gw6:-}" "${xray_tun:-}" "${happ_if:-}" "${incy_if:-}"
+  exit 0
+fi
+
+startup_cleanup_stale_xray
 
 last_tick=$(date +%s)
 hold_until=0
@@ -308,14 +981,20 @@ reinstall_streak=0
 
 while true; do
   now=$(date +%s)
+  read_xray_state
   # Ticks are 3 s apart; a long gap means the Mac slept. Drop /1 routes on wake
   # and let the physical link and any client VPN settle before re-adding.
   if [ $((now - last_tick)) -gt 30 ]; then
     cleanup
-    hold_until=$((now + 20))
+    if [ "$xray_enabled" = true ]; then
+      hold_until=$((now + 5))
+      log "wake detected; Xray chain reset, fail-closed retained"
+    else
+      hold_until=$((now + 20))
+      log "wake detected; split routes held for 20 s"
+    fi
     missing_default_ticks=0
     reinstall_streak=0
-    log "wake detected; split routes held for 20 s"
   fi
   last_tick=$now
 
@@ -327,6 +1006,42 @@ EOF
   if [ -n "${cur_gw:-}" ] && [ -n "${cur_if:-}" ] && iface_has_ipv4 "$cur_if"; then
     saved_uplink_gw="$cur_gw"
     saved_uplink_if="$cur_if"
+  fi
+
+  # Xray TUN outer mode (PR7): the watchdog owns routes for Xray TUN plus
+  # Tailscale utun and leaves the legacy direct/Happ/INCY branch untouched
+  # whenever Xray is disabled/missing.
+  if [ "$xray_enabled" = true ]; then
+    if [ "$xray_was_active" != true ]; then
+      cleanup
+      reinstall_streak=0
+      xray_unreadable_ticks=0
+      xray_ts_if_cached=""
+      xray_ts_state_cached=""
+      xray_exit_id_cached=""
+      xray_was_active=true
+    fi
+    if [ "$now" -lt "$hold_until" ]; then
+      cleanup_xray_routes
+      sleep 1
+      continue
+    fi
+    run_xray_tick "$now"
+    sleep 1
+    continue
+  fi
+
+  if [ "$xray_was_active" = true ]; then
+    cleanup_xray_routes
+    restore_conflicting_client_routes
+    xray_was_active=false
+    xray_ts_if_cached=""
+    xray_ts_state_cached=""
+    xray_exit_id_cached=""
+    xray_unreadable_ticks=0
+    unreadable_ticks=0
+    missing_default_ticks=0
+    reinstall_streak=0
   fi
 
   # Never leave /1 routes pointing into a tunnel interface that lost its IPv4
