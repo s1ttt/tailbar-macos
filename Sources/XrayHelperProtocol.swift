@@ -10,6 +10,11 @@ enum XrayHelperConstants {
     static let socketPath = "/var/run/tailbar-helper.sock"
     static let configDirectoryPath = "/Library/Application Support/Tailbar/xray"
     static let configFilePath = configDirectoryPath + "/config.json"
+    static let stateFilePath = configDirectoryPath + "/state.json"
+    static let routesMarkerPath = configDirectoryPath + "/routes-ready.json"
+    static let firewallRulesPath = configDirectoryPath + "/pf-rules.conf"
+    static let firewallTokenPath = configDirectoryPath + "/pf.token"
+    static let firewallAnchorName = "com.apple/tailbar-xray-failclosed"
     static let logPath = "/var/log/tailbar-xray.log"
     static let maxLineBytes = 4 * 1024 * 1024
     static let maxConfigIDLength = 128
@@ -141,19 +146,30 @@ struct XrayStatus: Codable, Equatable {
     var lastError: String?
     var uptimeSeconds: Int?
     var configId: String?
+    // Optional network-guard reporting (PR7). Older helpers/clients simply
+    // omit or ignore these fields; existing protocolVersion 1 stays unchanged.
+    var failClosed: Bool?
+    var tunInterface: String?
+    var routesReady: Bool?
 
     init(
         state: XrayState = .disabled,
         pid: Int? = nil,
         lastError: String? = nil,
         uptimeSeconds: Int? = nil,
-        configId: String? = nil
+        configId: String? = nil,
+        failClosed: Bool? = nil,
+        tunInterface: String? = nil,
+        routesReady: Bool? = nil
     ) {
         self.state = state
         self.pid = pid
         self.lastError = lastError
         self.uptimeSeconds = uptimeSeconds
         self.configId = configId
+        self.failClosed = failClosed
+        self.tunInterface = tunInterface
+        self.routesReady = routesReady
     }
 }
 

@@ -218,6 +218,83 @@ final class XrayConfigStore {
         }
     }
 
+    // MARK: - Auxiliary root-owned files (state.json, routes marker, pf rules)
+
+    private func validatedAuxiliaryName(_ name: String) throws -> String {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix("."), name != "config.json" else {
+            throw XrayConfigStoreError.invalidPath(directoryPath + "/" + name)
+        }
+        return name
+    }
+
+    func writeManagedFile(name: String, data: Data) throws {
+        let target = try validatedAuxiliaryName(name)
+        try prepare()
+        let temporaryName = ".tmp-" + UUID().uuidString + ".aux"
+        let fd = try openNewFile(temporaryName)
+        do {
+            try writeAll(fd: fd, data: data)
+            guard fsync(fd) == 0 else {
+                throw XrayConfigStoreError.posix("fsync \(temporaryName)", errno)
+            }
+            Darwin.close(fd)
+        } catch {
+            Darwin.close(fd)
+            unlinkat(directoryFD, temporaryName, 0)
+            throw error
+        }
+        guard renameat(directoryFD, temporaryName, directoryFD, target) == 0 else {
+            let code = errno
+            unlinkat(directoryFD, temporaryName, 0)
+            throw XrayConfigStoreError.posix("rename \(target)", code)
+        }
+        _ = fsync(directoryFD)
+    }
+
+    func readManagedFile(name: String) -> Data? {
+        guard (try? validatedAuxiliaryName(name)) != nil, (try? prepare()) != nil else { return nil }
+        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let capacity = buffer.count
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.read(fd, base, capacity)
+            }
+            if count > 0 {
+                result.append(contentsOf: buffer[0..<count])
+                if result.count > 4 * 1024 * 1024 { return nil }
+            } else if count == 0 {
+                return result
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+    }
+
+    func removeManagedFile(name: String) throws {
+        let target = try validatedAuxiliaryName(name)
+        try prepare()
+        if unlinkat(directoryFD, target, 0) != 0 && errno != ENOENT {
+            throw XrayConfigStoreError.posix("remove \(target)", errno)
+        }
+        _ = fsync(directoryFD)
+    }
+
+    func fileExistsManaged(name: String) -> Bool {
+        guard (try? validatedAuxiliaryName(name)) != nil, (try? prepare()) != nil else { return false }
+        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW)
+        if fd >= 0 { Darwin.close(fd); return true }
+        return false
+    }
+
     func close() {
         cleanupTemporaryFiles()
         if directoryFD >= 0 {
@@ -271,10 +348,12 @@ final class XraySupervisor {
     let store: XrayConfigStore
     let stopTimeout: TimeInterval
     let validationTimeout: TimeInterval
+    let networkGuard: XrayNetworkGuard
 
     private(set) var state: XrayState = .disabled
     private var process: Process?
     private var activeConfigId: String?
+    private var activeTunParameters = XrayTunParameters()
     private var hasActiveConfig = false
     private var startedAt: Date?
     private var lastError: String?
@@ -295,11 +374,13 @@ final class XraySupervisor {
         self.store = XrayConfigStore(directoryPath: configDirectoryPath)
         self.stopTimeout = stopTimeout
         self.validationTimeout = validationTimeout
+        self.networkGuard = XrayNetworkGuard(store: store, log: log, binaryPath: binaryPath)
         do {
             try store.prepare()
         } catch {
             log.write("warning: could not prepare Xray config directory: \(error.localizedDescription)")
         }
+        networkGuard.emergencyCleanup()
     }
 
     // MARK: - IPC operations
@@ -336,6 +417,7 @@ final class XraySupervisor {
 
         do {
             let sanitized = try XrayConfigSanitizer.sanitized(config)
+            let tunParameters = XrayNetworkConfigParser.tunParameters(from: sanitized).normalized()
             let data: Data
             do {
                 data = try XrayConfigSanitizer.encode(sanitized)
@@ -347,6 +429,9 @@ final class XraySupervisor {
             try validateWithXray(data)
 
             // Validation passed: only now replace any running/pending instance.
+            // The pf fail-closed anchor stays engaged across the switch when
+            // an older Xray session was already active, and is engaged before
+            // launching the new process when starting from disabled.
             stopProcessLocked()
             nextRestart = nil
             do {
@@ -357,16 +442,25 @@ final class XraySupervisor {
                 state = .failed
                 lastError = "Could not write Xray config: \(error.localizedDescription)"
                 log.write(lastError ?? "Could not write Xray config")
+                _ = networkGuard.update(enabled: false, state: .failed, configId: nil, pid: nil, tun: activeTunParameters)
                 return .failure(id: requestID, code: .startFailed, message: lastError ?? "Could not write Xray config")
             }
 
             activeConfigId = configId
+            activeTunParameters = tunParameters
             hasActiveConfig = true
             restartDelay = 1
             restartAttempt = 0
             lastError = nil
             nextRestart = nil
             state = .starting
+            _ = networkGuard.update(
+                enabled: true,
+                state: .starting,
+                configId: activeConfigId,
+                pid: nil,
+                tun: activeTunParameters
+            )
 
             if launchXray() {
                 return .success(id: requestID, status: currentStatus())
@@ -407,6 +501,13 @@ final class XraySupervisor {
             log.write("warning: could not remove active Xray config: \(error.localizedDescription)")
         }
         store.cleanupTemporaryFiles()
+        _ = networkGuard.update(
+            enabled: false,
+            state: .disabled,
+            configId: nil,
+            pid: nil,
+            tun: activeTunParameters
+        )
         log.write("xray stopped (disabled)")
         return currentStatus()
     }
@@ -416,12 +517,16 @@ final class XraySupervisor {
         if state == .running, let startedAt {
             uptime = max(0, Int(Date().timeIntervalSince(startedAt)))
         }
+        let guardStatus = networkGuard.statusSnapshot()
         return XrayStatus(
             state: state,
             pid: process.map { Int($0.processIdentifier) },
             lastError: lastError,
             uptimeSeconds: uptime,
-            configId: activeConfigId
+            configId: activeConfigId,
+            failClosed: guardStatus.failClosed,
+            tunInterface: guardStatus.tunInterface,
+            routesReady: guardStatus.routesReady
         )
     }
 
@@ -437,8 +542,18 @@ final class XraySupervisor {
         if process == nil, hasActiveConfig, let nextRestart, Date() >= nextRestart {
             self.nextRestart = nil
             log.write("restarting xray after failure (attempt \(restartAttempt + 1))")
+            state = .starting
+            _ = networkGuard.update(
+                enabled: true,
+                state: .starting,
+                configId: activeConfigId,
+                pid: nil,
+                tun: activeTunParameters
+            )
             _ = launchXray()
         }
+
+        networkGuard.tick()
     }
 
     func shutdown() {
@@ -453,6 +568,7 @@ final class XraySupervisor {
         } catch {
             log.write("warning: could not remove Xray config during shutdown: \(error.localizedDescription)")
         }
+        networkGuard.shutdown()
         store.close()
         activeConfigId = nil
         state = .disabled
@@ -475,6 +591,13 @@ final class XraySupervisor {
         state = .failed
         lastError = "xray exited unexpectedly (status \(status), reason \(reason.rawValue))"
         log.write("xray (pid \(pid)) exited with status \(status), reason \(reason.rawValue) after \(Int(ran))s")
+        _ = networkGuard.update(
+            enabled: true,
+            state: .failed,
+            configId: activeConfigId,
+            pid: nil,
+            tun: activeTunParameters
+        )
         scheduleRestartLocked()
     }
 
@@ -493,6 +616,7 @@ final class XraySupervisor {
             state = .failed
             lastError = "Xray binary is missing or not executable at \(binaryPath)"
             log.write(lastError ?? "Xray binary missing")
+            _ = networkGuard.update(enabled: true, state: .failed, configId: activeConfigId, pid: nil, tun: activeTunParameters)
             scheduleRestartLocked()
             return false
         }
@@ -517,6 +641,7 @@ final class XraySupervisor {
             state = .failed
             lastError = "Failed to launch xray: \(error.localizedDescription)"
             log.write(lastError ?? "Failed to launch xray")
+            _ = networkGuard.update(enabled: true, state: .failed, configId: activeConfigId, pid: nil, tun: activeTunParameters)
             scheduleRestartLocked()
             return false
         }
@@ -527,6 +652,13 @@ final class XraySupervisor {
         state = .running
         lastError = nil
         log.write("xray started (pid \(child.processIdentifier))")
+        _ = networkGuard.update(
+            enabled: true,
+            state: .running,
+            configId: activeConfigId,
+            pid: Int(child.processIdentifier),
+            tun: activeTunParameters
+        )
         return true
     }
 
