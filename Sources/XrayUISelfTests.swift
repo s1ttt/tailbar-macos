@@ -1,0 +1,770 @@
+import Darwin
+import Foundation
+
+func runXrayUISelfTests() {
+    var failures = 0
+    func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+        if condition() {
+            print("PASS: \(message)")
+        } else {
+            failures += 1
+            print("FAIL: \(message)")
+        }
+    }
+
+    var tempDirectories: [URL] = []
+    func tempStoreURL(_ label: String = "store") -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tailbar-xray-ui-tests-\(UUID().uuidString)", isDirectory: true)
+        tempDirectories.append(directory)
+        return directory.appendingPathComponent("xray-store.json")
+    }
+    defer {
+        for directory in tempDirectories {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    let secretUUID = "11111111-2222-3333-4444-555555555555"
+    let secretPassword = "trojan-super-secret"
+    let secretToken = "sub-secret-token"
+    let secretSS = "ss-secret-password"
+    let secretJSON = "json-secret-password"
+    let pbk = "SbVKOEMjK0sIlbwg4akyBg5mL5KZwwB-ed4eEE7A0Do"
+
+    let profileA = XrayProfile(
+        id: "profile-a",
+        name: "Alpha Reality",
+        protocol: .vless,
+        host: "alpha.example",
+        port: 443,
+        userId: secretUUID,
+        flow: "xtls-rprx-vision",
+        transport: XrayTransportConfig(type: .tcp),
+        security: .reality,
+        tls: XrayTLSConfig(serverName: "www.example.com", fingerprint: "chrome", publicKey: pbk, shortId: "abcd"),
+        sourceURI: "vless://\(secretUUID)@alpha.example:443?security=reality#Alpha",
+        subscriptionID: "sub-1",
+        tags: ["paid"]
+    )
+    let profileB = XrayProfile(
+        id: "profile-b",
+        name: "Beta WS",
+        protocol: .trojan,
+        host: "beta.example",
+        port: 8443,
+        password: secretPassword,
+        transport: XrayTransportConfig(type: .ws, host: "cdn.example", path: "/ws"),
+        security: .tls,
+        tls: XrayTLSConfig(serverName: "beta.example"),
+        sourceURI: "trojan://\(secretPassword)@beta.example:8443#Beta",
+        subscriptionID: "sub-1",
+        tags: ["paid"]
+    )
+    let profileDelta = XrayProfile(
+        id: "profile-delta",
+        name: "Delta Hy2",
+        protocol: .hysteria2,
+        host: "2001:db8::1",
+        port: 443,
+        password: "hy2-secret",
+        security: .tls,
+        tls: XrayTLSConfig(serverName: "delta.example", alpn: ["h3"]),
+        hysteria2: XrayHysteria2Config(obfs: "salamander", obfsPassword: "obfs-secret"),
+        subscriptionID: "sub-2"
+    )
+    let manualProfile = XrayProfile(
+        id: "manual-1",
+        name: "Zeta Manual",
+        protocol: .shadowsocks,
+        host: "manual.example",
+        port: 8388,
+        password: secretSS,
+        method: "aes-256-gcm"
+    )
+    let importedConfig = XrayImportedConfig(
+        id: "import-1",
+        name: "Custom JSON",
+        rawJSON: "{\"inbounds\":[{\"protocol\":\"tun\"}],\"outbounds\":[{\"protocol\":\"freedom\",\"settings\":{\"password\":\"\(secretJSON)\"}}]}",
+        isFullConfig: true
+    )
+    let subscriptionOne = XraySubscription(
+        id: "sub-1",
+        name: "Paid Sub",
+        url: "https://sub.example.com/\(secretToken)/path",
+        updateInterval: 3600,
+        profiles: [profileA, profileB],
+        userInfo: XraySubscriptionUserInfo(upload: 100, download: 250, total: 1000, expire: 1_800_000_000),
+        updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+        skippedEntries: 1
+    )
+    let subscriptionTwo = XraySubscription(
+        id: "sub-2",
+        name: "Alpha Sub",
+        url: "https://other.example.com/\(secretToken)",
+        updateInterval: 86400,
+        profiles: [profileDelta],
+        updatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+    )
+    let storeData = XrayStoreData(
+        subscriptions: [subscriptionOne, subscriptionTwo],
+        profiles: [manualProfile],
+        importedConfigs: [importedConfig],
+        selectedProfileID: "profile-a",
+        autoConnect: true
+    )
+
+    // MARK: Store Codable, permissions, atomic write and redaction
+
+    check(storeData.schemaVersion == 1, "Store defaults to schema version 1")
+    let minimalDecoded = try! JSONDecoder().decode(XrayStoreData.self, from: Data("{}".utf8))
+    check(minimalDecoded.schemaVersion == 1 && minimalDecoded.subscriptions.isEmpty &&
+          minimalDecoded.profiles.isEmpty && minimalDecoded.importedConfigs.isEmpty &&
+          minimalDecoded.selectedProfileID == nil && !minimalDecoded.autoConnect,
+          "Store decodes minimal JSON with schema defaults")
+    let directRoundTrip = try! JSONDecoder().decode(XrayStoreData.self,
+                                                    from: JSONEncoder().encode(storeData))
+    check(directRoundTrip == storeData, "XrayStoreData Codable round-trips subscriptions/profiles/imported/selection/autoConnect")
+    check(!String(describing: storeData).contains(secretToken) &&
+          !String(describing: storeData).contains(secretPassword) &&
+          !String(describing: storeData).contains(secretUUID) &&
+          !String(describing: storeData).contains(secretJSON) &&
+          !String(describing: storeData).contains(secretSS),
+          "Store data description redacts URLs, tokens, raw JSON and credentials")
+
+    let storeURL = tempStoreURL()
+    let store = XrayStore(fileURL: storeURL)
+    check(try! store.load().subscriptions.isEmpty, "Missing store file loads an empty default store")
+    let storeDirectory = storeURL.deletingLastPathComponent()
+    let initialDirMode = (try? FileManager.default.attributesOfItem(atPath: storeDirectory.path)[.posixPermissions] as? NSNumber)?.intValue
+    check(initialDirMode == nil, "Store directory is not created before the first save")
+
+    try! store.save(storeData)
+    let loaded = try! store.load()
+    check(loaded == storeData, "Store save/load round-trips full Xray state")
+    let fileMode = (try! FileManager.default.attributesOfItem(atPath: storeURL.path)[.posixPermissions] as! NSNumber).intValue & 0o777
+    let dirMode = (try! FileManager.default.attributesOfItem(atPath: storeDirectory.path)[.posixPermissions] as! NSNumber).intValue & 0o777
+    check(fileMode == 0o600, "Store file is written with 0600 permissions")
+    check(dirMode == 0o700, "Store directory is created with 0700 permissions")
+    let savedText = try! String(contentsOf: storeURL, encoding: .utf8)
+    let savedObject = try! JSONSerialization.jsonObject(with: Data(savedText.utf8)) as! [String: Any]
+    check(savedObject["schemaVersion"] as? Int == 1 &&
+          savedObject["subscriptions"] != nil && savedObject["profiles"] != nil &&
+          savedObject["importedConfigs"] != nil && savedObject["selectedProfileID"] as? String == "profile-a" &&
+          savedObject["autoConnect"] as? Bool == true,
+          "Store JSON contains schema version and all persisted fields")
+    let leftovers = (try! FileManager.default.contentsOfDirectory(atPath: storeDirectory.path)).filter { $0.contains(".tmp-") }
+    check(leftovers.isEmpty, "Atomic store write leaves no temporary files behind")
+
+    var changed = storeData
+    changed.selectedProfileID = nil
+    changed.autoConnect = false
+    try! store.save(changed)
+    let reloaded = try! store.load()
+    check(reloaded == changed && reloaded.selectedProfileID == nil && !reloaded.autoConnect,
+          "Second atomic save replaces the store contents")
+    let secondMode = (try! FileManager.default.attributesOfItem(atPath: storeURL.path)[.posixPermissions] as! NSNumber).intValue & 0o777
+    check(secondMode == 0o600, "Replaced store file keeps 0600 permissions")
+    check(!String(describing: store).contains(secretToken), "Store description omits path contents and secrets")
+
+    let corruptURL = tempStoreURL("corrupt")
+    try! FileManager.default.createDirectory(at: corruptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data("{not json \(secretToken)".utf8).write(to: corruptURL)
+    do {
+        _ = try XrayStore(fileURL: corruptURL).load()
+        check(false, "Corrupted store must throw")
+    } catch let error as XrayStoreError {
+        check(error.description.contains("could not be decoded") && !error.description.contains(secretToken),
+              "Corrupted store throws safe error without leaking raw contents")
+    } catch {
+        check(false, "Corrupted store threw unexpected error type")
+    }
+
+    let futureURL = tempStoreURL("future")
+    try! FileManager.default.createDirectory(at: futureURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data("{\"schemaVersion\":99}".utf8).write(to: futureURL)
+    do {
+        _ = try XrayStore(fileURL: futureURL).load()
+        check(false, "Future schema version must throw")
+    } catch let error as XrayStoreError {
+        check(error == .unsupportedVersion(99), "Future schema version reports unsupportedVersion")
+    } catch {
+        check(false, "Future schema version threw unexpected error type")
+    }
+
+    // MARK: Selection, search, sorting and presentation
+
+    check(storeData.resolveConfig(id: "profile-a")?.displayName == "Alpha Reality",
+          "resolveConfig finds a subscription profile by id")
+    if case .importedConfig(let resolved)? = storeData.resolveConfig(id: "import-1") {
+        check(resolved == importedConfig, "resolveConfig finds an imported pass-through config")
+    } else {
+        check(false, "resolveConfig must find imported config")
+    }
+    check(storeData.resolveConfig(id: "missing") == nil && storeData.resolveConfig(id: nil) == nil,
+          "resolveConfig returns nil for missing or nil ids")
+    check(storeData.subscriptionName(for: nil) == "Manual" &&
+          storeData.subscriptionName(for: "sub-1") == "Paid Sub" &&
+          storeData.subscriptionName(for: "unknown") == "Subscription",
+          "Subscription names resolve with Manual fallback")
+    check(storeData.allProfiles.count == 4 && storeData.allImportedConfigs.count == 1,
+          "Store data flattens manual and subscription-owned entries")
+
+    let nameRows = xrayServerRows(from: storeData, sort: .name)
+    check(nameRows.map(\.name) == ["Alpha Reality", "Beta WS", "Custom JSON", "Delta Hy2", "Zeta Manual"],
+          "Server list sorts by name")
+    let alphaRow = nameRows.first { $0.id == "profile-a" }!
+    check(alphaRow.protocolLabel == "VLESS" && alphaRow.endpoint == "alpha.example:443" &&
+          alphaRow.securityTransport == "REALITY · TCP" && alphaRow.subscriptionName == "Paid Sub",
+          "Profile row shows protocol, host:port, security/transport and subscription")
+    let importedRow = nameRows.first { $0.id == "import-1" }!
+    check(importedRow.protocolLabel == "JSON" && importedRow.endpoint == "Pass-through" &&
+          importedRow.securityTransport == "Full JSON config" && importedRow.subscriptionName == "Manual",
+          "Imported JSON row is listed as pass-through config")
+    let deltaRow = nameRows.first { $0.id == "profile-delta" }!
+    check(deltaRow.endpoint == "[2001:db8::1]:443" && deltaRow.securityTransport == "TLS · TCP",
+          "IPv6 endpoints are bracketed and Hysteria2 row is labelled")
+    check(!String(describing: alphaRow).contains(secretUUID) && !String(describing: alphaRow).contains(secretPassword),
+          "Server row description omits credentials")
+
+    check(xrayServerRows(from: storeData, query: "beta.example").map(\.id) == ["profile-b"],
+          "Search matches host:port")
+    check(xrayServerRows(from: storeData, query: "reality").map(\.id) == ["profile-a"],
+          "Search matches security/transport")
+    check(Set(xrayServerRows(from: storeData, query: "Paid Sub").map(\.id)) == Set(["profile-a", "profile-b"]),
+          "Search matches subscription name")
+    check(xrayServerRows(from: storeData, query: "json").map(\.id) == ["import-1"],
+          "Search matches imported JSON label")
+    check(xrayServerRows(from: storeData, query: "absent").isEmpty,
+          "Search returns no rows for non-matching query")
+
+    let protocolRows = xrayServerRows(from: storeData, sort: .protocolName)
+    check(protocolRows.map(\.protocolLabel) == ["Hysteria2", "JSON", "Shadowsocks", "Trojan", "VLESS"],
+          "Server list sorts by protocol")
+    let subscriptionRows = xrayServerRows(from: storeData, sort: .subscription)
+    check(subscriptionRows.map(\.subscriptionName) == ["Alpha Sub", "Manual", "Manual", "Paid Sub", "Paid Sub"] &&
+          subscriptionRows.prefix(3).map(\.name) == ["Delta Hy2", "Custom JSON", "Zeta Manual"],
+          "Server list sorts by subscription then name")
+
+    let dashboardModel = DashboardModel()
+    dashboardModel.xrayData = storeData
+    dashboardModel.xrayPresentation = XrayPresentation(state: .running, isOn: true, configId: "profile-a", helperReachable: true)
+    check(dashboardModel.xrayRows.count == 5 && dashboardModel.xrayActiveConfigID == "profile-a" &&
+          dashboardModel.xraySelectedTarget?.id == "profile-a",
+          "Dashboard model derives Xray rows, active config and selected target")
+    dashboardModel.section = "Xray"
+    dashboardModel.query = "trojan"
+    check(dashboardModel.xrayRows.map(\.id) == ["profile-b"], "Dashboard Xray list uses shared search query")
+    dashboardModel.chooseSection("Xray")
+    check(dashboardModel.query.isEmpty && dashboardModel.section == "Xray",
+          "Choosing Xray section clears search query")
+
+    // MARK: Userinfo / expiry formatting
+
+    check(XrayFormatting.size(0) == "0 B" && XrayFormatting.size(1024) == "1.0 KB" &&
+          XrayFormatting.size(1536) == "1.5 KB", "Byte formatting matches app style")
+    check(XrayFormatting.duration(90_000) == "1d 1h" && XrayFormatting.duration(5_400) == "1h 30m" &&
+          XrayFormatting.duration(300) == "5m", "Duration formatting uses compact units")
+    let info = XraySubscriptionUserInfo(upload: 100, download: 250, total: 1000, expire: 1_800_000_000)
+    check(XrayFormatting.trafficLine(for: info) == "Used 350 B of 1000 B · 650 B left",
+          "Userinfo traffic line shows used/total/remaining")
+    check(XrayFormatting.trafficLine(for: XraySubscriptionUserInfo(total: 2048)) == "Total 2.0 KB" &&
+          XrayFormatting.trafficLine(for: XraySubscriptionUserInfo(upload: 350)) == "Used 350 B" &&
+          XrayFormatting.trafficLine(for: nil) == nil,
+          "Userinfo traffic line handles partial metadata and nil")
+    let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+    check(XrayFormatting.expiryLine(for: XraySubscriptionUserInfo(expire: 1_800_000_000 + 2 * 86400), now: fixedNow) == "Expires in 2d",
+          "Expiry line formats future days")
+    check(XrayFormatting.expiryLine(for: XraySubscriptionUserInfo(expire: 1_800_000_000 + 5 * 3600 + 30 * 60), now: fixedNow) == "Expires in 5h 30m",
+          "Expiry line formats future hours/minutes")
+    check(XrayFormatting.expiryLine(for: XraySubscriptionUserInfo(expire: 1_800_000_000 - 3600), now: fixedNow) == "Expired 1h ago",
+          "Expiry line formats past expiry")
+    check(XrayFormatting.expiryLine(for: XraySubscriptionUserInfo(expire: 0), now: fixedNow) == "No expiry date" &&
+          XrayFormatting.expiryLine(for: XraySubscriptionUserInfo(), now: fixedNow) == "No expiry date" &&
+          XrayFormatting.expiryLine(for: nil, now: fixedNow) == nil,
+          "Expiry line handles missing/zero expiry")
+    check(XrayFormatting.summaryLines(for: info, now: fixedNow).count == 2 &&
+          XrayFormatting.updatedLine(for: nil) == "Never updated" &&
+          XrayFormatting.updatedLine(for: fixedNow.addingTimeInterval(-120), now: fixedNow) == "Updated 2m ago",
+          "Userinfo summary and updated-line formatting work together")
+
+    // MARK: Auto-update policy
+
+    check(XrayAutoUpdatePolicy.effectiveInterval(60) == 300 &&
+          XrayAutoUpdatePolicy.effectiveInterval(0) == 86400 &&
+          XrayAutoUpdatePolicy.effectiveInterval(-10) == 86400 &&
+          XrayAutoUpdatePolicy.effectiveInterval(3600) == 3600 &&
+          XrayAutoUpdatePolicy.normalizedInterval(120) == 300,
+          "Auto-update interval clamps to a 5 minute minimum and defaults invalid values")
+    check(XrayAutoUpdatePolicy.intervalLabel(300) == "5 min" &&
+          XrayAutoUpdatePolicy.intervalLabel(3600) == "1 hour" &&
+          XrayAutoUpdatePolicy.intervalLabel(21600) == "6 hours" &&
+          XrayAutoUpdatePolicy.intervalLabel(86400) == "24 hours",
+          "Auto-update interval labels are human readable")
+    let dueNow = Date(timeIntervalSince1970: 1_800_000_000)
+    var policySub = XraySubscription(name: "Due", url: "https://example.com/sub", updateInterval: 3600)
+    check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow), "Subscription without updatedAt is due")
+    policySub.updatedAt = dueNow.addingTimeInterval(-100)
+    check(!XrayAutoUpdatePolicy.isDue(policySub, now: dueNow), "Recently updated subscription is not due")
+    policySub.updatedAt = dueNow.addingTimeInterval(-4000)
+    check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow), "Subscription past its interval is due")
+    check(!XrayAutoUpdatePolicy.isDue(policySub, now: dueNow, lastAttempt: dueNow.addingTimeInterval(-100)),
+          "Recent failed attempt suppresses repeated auto-refresh")
+    check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow, lastAttempt: dueNow.addingTimeInterval(-4000)),
+          "Old attempt allows retry")
+    policySub.updateInterval = 60
+    policySub.updatedAt = dueNow.addingTimeInterval(-200)
+    check(!XrayAutoUpdatePolicy.isDue(policySub, now: dueNow),
+          "Stored sub-5-minute interval is treated as 5 minutes")
+    policySub.updatedAt = dueNow.addingTimeInterval(-400)
+    check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow),
+          "Stored sub-5-minute interval becomes due after 5 minutes")
+    var noURLSub = policySub
+    noURLSub.url = nil
+    check(!XrayAutoUpdatePolicy.isDue(noURLSub, now: dueNow), "Subscriptions without URL never auto-update")
+    policySub.updatedAt = dueNow
+    let dueList = XrayAutoUpdatePolicy.dueSubscriptions(in: [policySub, subscriptionOne, noURLSub],
+                                                        now: dueNow,
+                                                        lastAttempts: [:])
+    check(dueList.count == 1 && dueList.first?.id == subscriptionOne.id,
+          "dueSubscriptions filters due subscriptions with URLs")
+
+    // MARK: Import, parse and serialization errors
+
+    do {
+        _ = try XrayImporter.importText("   \n")
+        check(false, "Empty import text must throw")
+    } catch let error as XrayImportError {
+        check(error == .emptyInput, "Empty import text throws emptyInput")
+    } catch {
+        check(false, "Empty import text threw unexpected error")
+    }
+    let importList = """
+    trojan://pass@example.com:443#Trojan One
+    not a valid URI
+    vless://\(secretUUID)@example.org:443?security=none#VLESS One
+    """
+    let imported = try! XrayImporter.importText(importList)
+    check(imported.profiles.count == 2 && imported.skipped == 1 &&
+          imported.summary.contains("Imported 2 servers") && imported.summary.contains("skipped 1 invalid line"),
+          "Multi-line import parses valid URIs and reports skipped lines")
+    check(imported.profiles.contains { $0.sourceURI?.contains(secretUUID) == true } &&
+          !imported.summary.contains(secretUUID) && !imported.summary.contains("pass@"),
+          "Import summary never echoes URI credentials")
+    do {
+        _ = try XrayImporter.importText("vless://\(secretToken)@example.com")
+        check(false, "Malformed single URI must throw")
+    } catch let error as XrayImportError {
+        check(error.description.contains("port") &&
+              !error.description.contains(secretToken),
+              "Malformed single URI reports clear parse error without echoing secret")
+    } catch {
+        check(false, "Malformed single URI threw unexpected error")
+    }
+    let jsonImport = try! XrayImporter.importText(
+        "{\"inbounds\":[{\"protocol\":\"tun\"}],\"outbounds\":[{\"protocol\":\"freedom\",\"settings\":{\"password\":\"\(secretJSON)\"}}]}",
+        name: "Pasted JSON"
+    )
+    check(jsonImport.profiles.isEmpty && jsonImport.importedConfigs.count == 1 &&
+          jsonImport.importedConfigs[0].isFullConfig &&
+          jsonImport.importedConfigs[0].name == "Pasted JSON" &&
+          jsonImport.summary.contains("Imported 1 JSON config"),
+          "Pasted full Xray JSON imports as pass-through config")
+    check(!String(describing: jsonImport.importedConfigs[0]).contains(secretJSON),
+          "Imported config description omits raw JSON secrets")
+    do {
+        _ = try XrayImporter.importText("{\"outbounds\":[")
+        check(false, "Malformed JSON import must throw")
+    } catch let error as XrayImportError {
+        check(error.description.contains("malformed JSON"), "Malformed JSON import gives clear parse error")
+    } catch {
+        check(false, "Malformed JSON import threw unexpected error")
+    }
+    let uriArrayImport = try! XrayImporter.importText("[\"trojan://pass@example.com:443#From Array\"]")
+    check(uriArrayImport.profiles.count == 1 && uriArrayImport.profiles[0].name == "From Array",
+          "JSON array of URI strings imports as profiles")
+    let base64Lines = Data("trojan://pass@example.com:443#Base64 One".utf8).base64EncodedString()
+    let base64Import = try! XrayImporter.importText(base64Lines)
+    check(base64Import.profiles.count == 1 && base64Import.profiles[0].name == "Base64 One",
+          "Base64 URI-list paste imports as profiles")
+
+    let tempImportDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("tailbar-xray-import-\(UUID().uuidString)", isDirectory: true)
+    tempDirectories.append(tempImportDir)
+    try! FileManager.default.createDirectory(at: tempImportDir, withIntermediateDirectories: true)
+    let txtURL = tempImportDir.appendingPathComponent("nodes.txt")
+    try! Data(importList.utf8).write(to: txtURL)
+    let fileImport = try! XrayImporter.importFile(at: txtURL)
+    check(fileImport.profiles.count == 2 && fileImport.skipped == 1,
+          "Text file import parses URI lists")
+    let jsonURL = tempImportDir.appendingPathComponent("myconfig.json")
+    try! Data("{\"inbounds\":[{\"protocol\":\"tun\"}],\"outbounds\":[{\"protocol\":\"freedom\"}]}".utf8).write(to: jsonURL)
+    let jsonFileImport = try! XrayImporter.importFile(at: jsonURL)
+    check(jsonFileImport.importedConfigs.count == 1 &&
+          jsonFileImport.importedConfigs[0].name == "myconfig" &&
+          jsonFileImport.importedConfigs[0].isFullConfig,
+          "JSON file import uses filename as default config name")
+    do {
+        _ = try XrayImporter.importFile(at: tempImportDir.appendingPathComponent("missing.json"))
+        check(false, "Missing import file must throw")
+    } catch let error as XrayImportError {
+        check(error.description.contains("Could not read file") && error.description.contains("missing.json"),
+              "Missing import file gives clear error naming only the file")
+    } catch {
+        check(false, "Missing import file threw unexpected error")
+    }
+
+    let defaultOptions = XrayManager.makeBuildOptions()
+    check(defaultOptions.inboundMode == .tun && defaultOptions.tun.mtu == 1500 &&
+          defaultOptions.tun.excludeTailnet,
+          "Centralized build options default to TUN mode")
+    let managerURL = tempStoreURL("manager")
+    let missingSocket = "/private/tmp/tailbar-missing-helper-ui-\(UUID().uuidString).sock"
+    let missingClient = XrayHelperClient(socketPath: missingSocket, connectTimeout: 0.2, responseTimeout: 0.2)
+    let manager = XrayManager(store: XrayStore(fileURL: managerURL), client: missingClient)
+
+    let profileValue = try! manager.buildConfigValue(for: .profile(profileA))
+    check(profileValue.objectValue?["inbounds"]?.arrayValue?.first?.objectValue?["protocol"]?.stringValue == "tun" &&
+          profileValue.objectValue?["outbounds"]?.arrayValue?.first?.objectValue?["protocol"]?.stringValue == "vless",
+          "Profile builds JSONValue with TUN inbound and VLESS outbound")
+    let proxyOptions = XrayBuildOptions(inboundMode: .proxy,
+                                        proxy: XrayProxyInboundSettings(enableSOCKS: true, enableHTTP: false))
+    let proxyValue = try! manager.buildConfigValue(for: .profile(profileA), options: proxyOptions)
+    check(proxyValue.objectValue?["inbounds"]?.arrayValue?.first?.objectValue?["protocol"]?.stringValue == "socks",
+          "Build options override selects proxy inbound mode")
+    let importedValue = try! manager.buildConfigValue(for: .importedConfig(importedConfig))
+    check(importedValue.objectValue?["inbounds"]?.arrayValue?.count == 1 &&
+          importedValue.objectValue?["outbounds"]?.arrayValue?.first?.objectValue?["protocol"]?.stringValue == "freedom",
+          "Imported Xray JSON config passes through to JSONValue")
+    var badProfile = manualProfile
+    badProfile.port = 70000
+    do {
+        _ = try manager.buildConfigValue(for: .profile(badProfile))
+        check(false, "Invalid profile must fail config build")
+    } catch let error as XrayConfigError {
+        check(error.description.contains("port") && !error.description.contains(secretSS),
+              "Invalid profile reports config error without leaking credentials")
+    } catch {
+        check(false, "Invalid profile threw unexpected error type")
+    }
+    do {
+        _ = try manager.buildConfigValue(for: .importedConfig(XrayImportedConfig(name: "bad", rawJSON: "{oops \(secretJSON)", isFullConfig: true)))
+        check(false, "Malformed imported config must fail build")
+    } catch let error as XrayConfigError {
+        check(error.description.contains("malformed JSON") && !error.description.contains(secretJSON),
+              "Malformed imported config reports clear error without raw JSON")
+    } catch {
+        check(false, "Malformed imported config threw unexpected error type")
+    }
+    check(xrayErrorMessage(XrayManagerError.serializationFailed("config is not valid JSON")).contains("not valid JSON"),
+          "Serialization error message is clear")
+
+    // MARK: Manager store operations
+
+    do {
+        _ = try manager.addSubscription(url: "ftp://example.com/sub")
+        check(false, "Non-http subscription URL must be rejected")
+    } catch let error as XrayManagerError {
+        check(error == .invalidSubscriptionURL, "Invalid subscription URL throws typed error")
+    } catch {
+        check(false, "Invalid subscription URL threw unexpected error")
+    }
+    let added = try! manager.addSubscription(url: "  https://sub.example.com/\(secretToken)  ",
+                                             name: " ",
+                                             updateInterval: 60)
+    check(added.name == "Subscription 1" && added.updateInterval == 300 &&
+          added.url == "https://sub.example.com/\(secretToken)",
+          "Adding subscription normalizes name, URL and minimum interval")
+    check(manager.data.subscriptions.count == 1 &&
+          (try! manager.store.load()).subscriptions.count == 1 &&
+          !String(describing: manager.data).contains(secretToken) &&
+          !String(describing: manager).contains(secretToken),
+          "Subscription is persisted and redacted")
+    try! manager.setSubscriptionInterval(id: added.id, seconds: 7200)
+    check(manager.data.subscriptions[0].updateInterval == 7200, "Subscription interval can be updated")
+    try! manager.setSubscriptionInterval(id: added.id, seconds: 30)
+    check(manager.data.subscriptions[0].updateInterval == 300, "Subscription interval update enforces minimum")
+    try! manager.setAutoConnect(true)
+    let reloadedManager = XrayManager(store: XrayStore(fileURL: managerURL), client: missingClient)
+    check(reloadedManager.data.autoConnect && reloadedManager.data.subscriptions.count == 1,
+          "Manager reloads autoConnect and subscriptions from disk")
+    try! manager.setAutoConnect(false)
+    check(!manager.data.autoConnect, "AutoConnect can be disabled")
+
+    let importResult = try! manager.importText("trojan://pass@example.com:443#Manager Import")
+    check(importResult.profiles.count == 1 && manager.data.profiles.count == 1 &&
+          manager.data.selectedProfileID == importResult.profiles[0].id &&
+          (try! manager.store.load()).profiles.count == 1,
+          "Manager imports and auto-selects the first manual config")
+    let removed = try! manager.removeManualConfig(id: importResult.profiles[0].id)
+    check(removed && manager.data.profiles.isEmpty && manager.data.selectedProfileID == nil,
+          "Removing manual config clears selection and persists")
+    check(try! manager.removeManualConfig(id: "missing") == false,
+          "Removing unknown manual config returns false")
+    let fileResult = try! manager.importFile(at: jsonURL)
+    check(fileResult.importedConfigs.count == 1 && manager.data.importedConfigs.count == 1 &&
+          manager.data.selectedProfileID == fileResult.importedConfigs[0].id,
+          "Manager imports JSON file and selects it when nothing was selected")
+    try! manager.removeSubscription(id: added.id)
+    check(manager.data.subscriptions.isEmpty, "Subscription can be removed")
+
+    // MARK: Manager helper lifecycle (missing helper + mock helper)
+
+    let emptyManager = XrayManager(store: XrayStore(fileURL: tempStoreURL("empty")), client: missingClient)
+    do {
+        try emptyManager.enableXray()
+        check(false, "Enabling Xray without selected config must throw")
+    } catch let error as XrayManagerError {
+        check(error == .noConfigSelected && emptyManager.presentation.state == .failed &&
+              !emptyManager.presentation.isOn &&
+              emptyManager.presentation.lastError?.contains("Select a profile") == true,
+              "Enabling without a config reports clear failure and stays off")
+    } catch {
+        check(false, "Enabling without a config threw unexpected error")
+    }
+
+    // Missing helper socket: start must fail clearly, stay failed/off and keep selection.
+    let failingURL = tempStoreURL("failing")
+    let failingManager = XrayManager(store: XrayStore(fileURL: failingURL), client: missingClient)
+    let selectedImport = try! failingManager.importText("vless://\(secretUUID)@example.com:443?security=none#Missing Helper")
+    let selectedID = selectedImport.profiles[0].id
+    do {
+        try failingManager.enableXray()
+        check(false, "Enabling with missing helper must fail")
+    } catch {
+        let p = failingManager.presentation
+        check(p.state == .failed && !p.isOn && !p.helperReachable &&
+              p.lastError?.contains("Cannot connect to Tailbar helper") == true &&
+              !(p.lastError?.contains(secretUUID) ?? false) &&
+              failingManager.data.selectedProfileID == selectedID,
+              "Failed start with missing helper shows error, stays off and keeps selected profile")
+    }
+    check(failingManager.presentation.configId == nil && failingManager.presentation.pid == nil,
+          "Failed start never claims a running config or PID")
+
+    // Mock helper: start A succeeds, live switch to B is rejected by validation,
+    // previous A keeps running and selection stays on A, then stop disables.
+    let helperProfileA = profileA
+    let helperProfileB = profileB
+    let mockStoreData = XrayStoreData(profiles: [helperProfileA, helperProfileB],
+                                      selectedProfileID: helperProfileA.id)
+    let mockStore = XrayStore(fileURL: tempStoreURL("mock"))
+    try! mockStore.save(mockStoreData)
+    let mockSocketPath = "/private/tmp/tailbar-xray-ui-mock-\(UUID().uuidString).sock"
+    var mockHelper: XrayMockHelper?
+    let mockHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        switch (request.action, request.configId) {
+        case (.start, helperProfileA.id):
+            return .success(id: request.id, status: XrayStatus(state: .running, pid: 4242, configId: helperProfileA.id))
+        case (.start, helperProfileB.id):
+            return .failure(id: request.id, code: .validationFailed, message: "Invalid Xray config: bad outbound")
+        case (.status, _):
+            return .success(id: request.id, status: XrayStatus(state: .running, pid: 4242, configId: helperProfileA.id))
+        case (.stop, _):
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        default:
+            return .failure(id: request.id, code: .internalError, message: "unexpected mock request")
+        }
+    }
+    mockHelper = XrayMockHelper(socketPath: mockSocketPath, expectedCount: 4, handler: mockHandler)
+    if let mockHelper {
+        mockHelper.start()
+        let mockClient = XrayHelperClient(socketPath: mockSocketPath, connectTimeout: 1, responseTimeout: 3)
+        let mockManager = XrayManager(store: mockStore, client: mockClient)
+        try! mockManager.enableXray()
+        check(mockManager.presentation.state == .running && mockManager.presentation.isOn &&
+              mockManager.presentation.configId == helperProfileA.id &&
+              mockManager.presentation.pid == 4242 &&
+              mockManager.presentation.activeConfigName == "Alpha Reality" &&
+              mockManager.data.selectedProfileID == helperProfileA.id,
+              "Enable starts helper with selected config id and applies running status")
+        do {
+            try mockManager.selectConfig(id: helperProfileB.id)
+            check(false, "Live switch rejected by helper validation must throw")
+        } catch {
+            let p = mockManager.presentation
+            check(p.state == .running && p.isOn && p.configId == helperProfileA.id &&
+                  p.activeConfigName == "Alpha Reality" &&
+                  p.lastError?.contains("bad outbound") == true &&
+                  mockManager.data.selectedProfileID == helperProfileA.id &&
+                  !p.isBusy,
+                  "Validation failure keeps previous running config and selected profile, but shows error")
+        }
+        try! mockManager.disableXray()
+        check(mockManager.presentation.state == .disabled && !mockManager.presentation.isOn &&
+              mockManager.presentation.configId == nil &&
+              mockManager.presentation.activeConfigName == nil &&
+              mockManager.presentation.lastError == nil,
+              "Disable stops helper and reflects disabled state")
+        mockHelper.wait()
+        let actions = mockHelper.receivedActions.map(\.action)
+        check(actions == [.start, .start, .status, .stop],
+              "Lifecycle sends start(A), start(B), status sync and stop in order")
+        check(mockManager.presentation.helperReachable, "Successful helper session marks helper reachable")
+    } else {
+        check(false, "Could not create mock Xray helper socket")
+    }
+
+    // Auto-connect on launch: helper reports disabled, then start selected profile.
+    let autoURL = tempStoreURL("autoconnect")
+    let autoStore = XrayStore(fileURL: autoURL)
+    try! autoStore.save(XrayStoreData(profiles: [helperProfileA],
+                                      selectedProfileID: helperProfileA.id,
+                                      autoConnect: true))
+    let autoSocketPath = "/private/tmp/tailbar-xray-ui-auto-\(UUID().uuidString).sock"
+    var autoHelper: XrayMockHelper?
+    let autoHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        switch request.action {
+        case .status:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .start:
+            return .success(id: request.id, status: XrayStatus(state: .running, pid: 5151, configId: helperProfileA.id))
+        case .stop:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        }
+    }
+    autoHelper = XrayMockHelper(socketPath: autoSocketPath, expectedCount: 2, handler: autoHandler)
+    if let autoHelper {
+        autoHelper.start()
+        let autoManager = XrayManager(store: autoStore,
+                                      client: XrayHelperClient(socketPath: autoSocketPath, connectTimeout: 1, responseTimeout: 3))
+        autoManager.handleLaunch()
+        check(autoManager.presentation.state == .running && autoManager.presentation.isOn &&
+              autoManager.presentation.configId == helperProfileA.id &&
+              autoManager.presentation.pid == 5151,
+              "AutoConnect starts Xray at launch with the stored selected profile")
+        autoHelper.wait()
+        check(autoHelper.receivedActions.map(\.action) == [.status, .start],
+              "Launch checks helper status before auto-starting Xray")
+    } else {
+        check(false, "Could not create auto-connect mock helper socket")
+    }
+
+    // Store load error is surfaced safely without touching the real store path.
+    let corruptManagerURL = tempStoreURL("manager-corrupt")
+    try! FileManager.default.createDirectory(at: corruptManagerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data("{broken \(secretToken)".utf8).write(to: corruptManagerURL)
+    let corruptManager = XrayManager(store: XrayStore(fileURL: corruptManagerURL), client: missingClient)
+    check(corruptManager.storeLoadError != nil &&
+          !(corruptManager.storeLoadError?.contains(secretToken) ?? true) &&
+          corruptManager.data.subscriptions.isEmpty,
+          "Manager handles corrupted store with safe error and empty fallback state")
+
+    // Subscription refresh reconciliation keeps active IDs stable.
+    let reconciled = XraySubscriptionReconciler.preservingIDs(in: subscriptionOne, from: subscriptionOne)
+    check(reconciled.profiles.map(\.id) == subscriptionOne.profiles.map(\.id) &&
+          reconciled.importedConfigs.map(\.id) == subscriptionOne.importedConfigs.map(\.id),
+          "Subscription reconciliation preserves matching profile/config IDs")
+    var editedProfile = profileA
+    editedProfile.id = "new-id"
+    editedProfile.name = "Renamed Alpha"
+    let renamedSub = XraySubscription(id: "sub-1", name: "Paid Sub", profiles: [editedProfile])
+    let reconciledRename = XraySubscriptionReconciler.preservingIDs(in: renamedSub, from: subscriptionOne)
+    check(reconciledRename.profiles.first?.id == profileA.id && reconciledRename.profiles.first?.name == "Renamed Alpha",
+          "Subscription reconciliation matches by source URI even when the name changes")
+}
+
+private final class XrayMockHelper {
+    let socketPath: String
+    let expectedCount: Int
+    let handler: (XrayHelperRequest) -> XrayHelperResponse
+    private let lock = NSLock()
+    private var requests: [XrayHelperRequest] = []
+    private var serverFD: Int32 = -1
+    private let done = DispatchGroup()
+
+    var receivedActions: [XrayHelperRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests
+    }
+
+    init?(socketPath: String, expectedCount: Int, handler: @escaping (XrayHelperRequest) -> XrayHelperResponse) {
+        self.socketPath = socketPath
+        self.expectedCount = expectedCount
+        self.handler = handler
+        unlink(socketPath)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard socketPath.utf8CString.count <= capacity else {
+            Darwin.close(fd)
+            return nil
+        }
+        withUnsafeMutablePointer(to: &address.sun_path) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { destination in
+                socketPath.withCString { source in
+                    _ = strlcpy(destination, source, capacity)
+                }
+            }
+        }
+        let bindResult = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                Darwin.bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindResult == 0, listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            unlink(socketPath)
+            return nil
+        }
+        serverFD = fd
+        done.enter()
+    }
+
+    deinit {
+        if serverFD >= 0 {
+            Darwin.close(serverFD)
+        }
+        unlink(socketPath)
+    }
+
+    func start() {
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let fd = serverFD
+            for _ in 0..<expectedCount {
+                let clientFD = accept(fd, nil, nil)
+                if clientFD < 0 { break }
+                let line = Self.readLine(fd: clientFD)
+                let response: XrayHelperResponse
+                if let request = try? XrayLineCodec.decodeLine(XrayHelperRequest.self, from: line) {
+                    lock.lock()
+                    requests.append(request)
+                    lock.unlock()
+                    response = handler(request)
+                } else {
+                    response = .failure(id: nil, code: .invalidRequest, message: "bad request")
+                }
+                if let encoded = try? XrayLineCodec.encodeLine(response) {
+                    encoded.withUnsafeBytes { rawBuffer in
+                        guard let base = rawBuffer.baseAddress else { return }
+                        _ = Darwin.send(clientFD, base, encoded.count, 0)
+                    }
+                }
+                Darwin.close(clientFD)
+            }
+            Darwin.close(fd)
+            serverFD = -1
+            unlink(socketPath)
+            done.leave()
+        }
+    }
+
+    func wait(timeout: TimeInterval = 5) {
+        _ = done.wait(timeout: .now() + timeout)
+    }
+
+    private static func readLine(fd: Int32) -> Data {
+        var data = Data()
+        var byte: UInt8 = 0
+        while true {
+            let received = recv(fd, &byte, 1, 0)
+            if received <= 0 { break }
+            data.append(byte)
+            if byte == 0x0A { break }
+        }
+        return data
+    }
+}
