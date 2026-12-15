@@ -1,0 +1,892 @@
+import Foundation
+
+// MARK: - Subscription download
+
+struct XraySubscriptionFetchResult: Equatable {
+    var data: Data
+    var headers: [String: String]
+}
+
+enum XraySubscriptionFetchError: Error, Equatable, LocalizedError, CustomStringConvertible {
+    case invalidURL
+    case notHTTP
+    case httpStatus(Int)
+    case emptyResponse
+    case transport(String)
+
+    var errorDescription: String? { description }
+
+    var description: String {
+        switch self {
+        case .invalidURL:
+            return "Enter a valid http(s) subscription URL"
+        case .notHTTP:
+            return "Subscription URL did not return an HTTP response"
+        case .httpStatus(let code):
+            return "Subscription server returned HTTP \(code)"
+        case .emptyResponse:
+            return "Subscription server returned an empty response"
+        case .transport(let reason):
+            return "Could not download subscription: \(reason)"
+        }
+    }
+}
+
+/// Downloads subscription payloads without ever including the secret URL/token
+/// in errors or logs.
+final class XraySubscriptionClient {
+    let session: URLSession
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    static func isValidSubscriptionURL(_ value: String) -> Bool {
+        guard let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    func fetch(urlString: String,
+               timeout: TimeInterval = 20,
+               completion: @escaping (Result<XraySubscriptionFetchResult, XraySubscriptionFetchError>) -> Void) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidSubscriptionURL(trimmed), let url = URL(string: trimmed) else {
+            completion(.failure(.invalidURL))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Tailbar/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+
+        session.dataTask(with: request) { data, response, error in
+            if let error {
+                completion(.failure(Self.mapTransportError(error)))
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse else {
+                completion(.failure(.notHTTP))
+                return
+            }
+            guard (200...299).contains(httpResponse.statusCode) else {
+                completion(.failure(.httpStatus(httpResponse.statusCode)))
+                return
+            }
+            guard let data, !data.isEmpty else {
+                completion(.failure(.emptyResponse))
+                return
+            }
+            var headers: [String: String] = [:]
+            for (key, value) in httpResponse.allHeaderFields {
+                if let key = key as? String, let value = value as? String {
+                    headers[key.lowercased()] = value
+                }
+            }
+            completion(.success(XraySubscriptionFetchResult(data: data, headers: headers)))
+        }.resume()
+    }
+
+    func fetchSync(urlString: String, timeout: TimeInterval = 20) throws -> XraySubscriptionFetchResult {
+        let semaphore = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var outcome: Result<XraySubscriptionFetchResult, XraySubscriptionFetchError>?
+        fetch(urlString: urlString, timeout: timeout) { result in
+            lock.lock()
+            outcome = result
+            lock.unlock()
+            semaphore.signal()
+        }
+        if semaphore.wait(timeout: .now() + timeout + 5) == .timedOut {
+            throw XraySubscriptionFetchError.transport("request timed out")
+        }
+        lock.lock()
+        let result = outcome
+        lock.unlock()
+        guard let result else {
+            throw XraySubscriptionFetchError.transport("request failed")
+        }
+        return try result.get()
+    }
+
+    private static func mapTransportError(_ error: Error) -> XraySubscriptionFetchError {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet:
+                return .transport("no internet connection")
+            case .timedOut:
+                return .transport("request timed out")
+            case .cannotFindHost, .dnsLookupFailed:
+                return .transport("could not find the subscription host")
+            case .cannotConnectToHost:
+                return .transport("could not connect to the subscription host")
+            case .secureConnectionFailed, .serverCertificateUntrusted:
+                return .transport("secure connection failed")
+            default:
+                return .transport("network error (\(urlError.code.rawValue))")
+            }
+        }
+        return .transport("network error")
+    }
+}
+
+// MARK: - Presentation and errors
+
+struct XrayPresentation: Equatable {
+    var state: XrayState = .disabled
+    var isOn: Bool = false
+    var isBusy: Bool = false
+    var pid: Int?
+    var uptimeSeconds: Int?
+    var configId: String?
+    var lastError: String?
+    var helperReachable: Bool = false
+    var activeConfigName: String?
+
+    var stateTitle: String {
+        switch state {
+        case .disabled: return "Disabled"
+        case .starting: return "Starting…"
+        case .running: return "Running"
+        case .failed: return "Failed"
+        }
+    }
+
+    var helperLine: String {
+        helperReachable ? "Helper connected" : "Helper unavailable"
+    }
+
+    var statusSummary: String {
+        var line = stateTitle
+        if state == .running, let pid { line += " · PID \(pid)" }
+        if let activeConfigName, state == .running || state == .starting {
+            line += " · \(activeConfigName)"
+        }
+        return line
+    }
+}
+
+enum XrayManagerError: Error, Equatable, LocalizedError, CustomStringConvertible {
+    case noConfigSelected
+    case configNotFound
+    case invalidSubscriptionURL
+    case subscriptionNotFound
+    case subscriptionMissingURL
+    case storageFailed(String)
+    case serializationFailed(String)
+
+    var errorDescription: String? { description }
+
+    var description: String {
+        switch self {
+        case .noConfigSelected:
+            return "Select a profile or imported config first"
+        case .configNotFound:
+            return "The selected Xray config is no longer available"
+        case .invalidSubscriptionURL:
+            return "Enter a valid http(s) subscription URL"
+        case .subscriptionNotFound:
+            return "Subscription not found"
+        case .subscriptionMissingURL:
+            return "Subscription has no URL"
+        case .storageFailed(let reason):
+            return "Could not save Xray settings: \(reason)"
+        case .serializationFailed(let reason):
+            return "Could not prepare Xray config: \(reason)"
+        }
+    }
+}
+
+/// Maps known errors to safe messages; none of them echo URLs, URIs or config contents.
+func xrayErrorMessage(_ error: Error) -> String {
+    if let error = error as? XrayManagerError { return error.description }
+    if let error = error as? XrayStoreError { return error.description }
+    if let error = error as? XrayImportError { return error.description }
+    if let error = error as? XrayParseError { return error.description }
+    if let error = error as? XrayConfigError { return error.description }
+    if let error = error as? XraySubscriptionFetchError { return error.description }
+    if let error = error as? XrayHelperClientError { return error.localizedDescription }
+    return "Xray operation failed"
+}
+
+// MARK: - Manager
+
+/// App-side Xray coordinator: owns the store, builds configs with a single
+/// centralized `makeBuildOptions()` hook, and drives `XrayHelperClient`.
+/// All methods are synchronous and safe to call from a background queue; UI
+/// updates are delivered through `onUpdate` on the main queue.
+final class XrayManager {
+    let store: XrayStore
+    let client: XrayHelperClient
+    let subscriptionClient: XraySubscriptionClient
+
+    private let stateLock = NSRecursiveLock()
+    private let helperLock = NSLock()
+    private var dataValue: XrayStoreData
+    private var presentationValue = XrayPresentation()
+    private var subscriptionErrorsValue: [String: String] = [:]
+    private var lastUpdateAttemptsValue: [String: Date] = [:]
+    private var localFailure = false
+    private var autoUpdateInFlight = false
+
+    private(set) var storeLoadError: String?
+    var onUpdate: (() -> Void)?
+
+    init(store: XrayStore = XrayStore(),
+         client: XrayHelperClient = XrayHelperClient(),
+         subscriptionClient: XraySubscriptionClient = XraySubscriptionClient()) {
+        self.store = store
+        self.client = client
+        self.subscriptionClient = subscriptionClient
+        do {
+            dataValue = try store.load()
+            storeLoadError = nil
+        } catch {
+            dataValue = XrayStoreData()
+            let message = xrayErrorMessage(error)
+            storeLoadError = message
+            presentationValue.lastError = message
+        }
+    }
+
+    var data: XrayStoreData {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return dataValue
+    }
+
+    var presentation: XrayPresentation {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return presentationValue
+    }
+
+    var subscriptionErrors: [String: String] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return subscriptionErrorsValue
+    }
+
+    var selectedTarget: XrayConfigTarget? {
+        let snapshot = data
+        return snapshot.resolveConfig(id: snapshot.selectedProfileID)
+    }
+
+    /// Centralized build options hook for PR4 to adjust networking/TUN policy.
+    static func makeBuildOptions() -> XrayBuildOptions {
+        var options = XrayBuildOptions()
+        options.inboundMode = .tun
+        return options
+    }
+
+    func buildConfigValue(for target: XrayConfigTarget,
+                          options: XrayBuildOptions = XrayManager.makeBuildOptions()) throws -> JSONValue {
+        let configData: Data
+        switch target {
+        case .profile(let profile):
+            configData = try XrayConfigBuilder.build(profile: profile, options: options)
+        case .importedConfig(let config):
+            configData = try XrayConfigBuilder.build(importedConfig: config)
+        }
+        do {
+            return try JSONDecoder().decode(JSONValue.self, from: configData)
+        } catch {
+            throw XrayManagerError.serializationFailed("config is not valid JSON")
+        }
+    }
+
+    // MARK: Lifecycle
+
+    func handleLaunch() {
+        refreshStatus()
+        let snapshot = data
+        guard snapshot.autoConnect,
+              let selectedID = snapshot.selectedProfileID,
+              snapshot.resolveConfig(id: selectedID) != nil else {
+            return
+        }
+        let current = presentation
+        guard !current.isOn, current.state != .running, current.state != .starting else { return }
+        do {
+            try enableXray()
+        } catch {
+            // Presentation already carries the failure message.
+        }
+    }
+
+    func enableXray() throws {
+        helperLock.lock()
+        defer { helperLock.unlock() }
+
+        let snapshot = data
+        let current = presentation
+        if current.isOn && (current.state == .running || current.state == .starting) { return }
+        guard let selectedID = snapshot.selectedProfileID,
+              let target = snapshot.resolveConfig(id: selectedID) else {
+            let message = XrayManagerError.noConfigSelected.description
+            stateLock.lock()
+            localFailure = true
+            var next = presentationValue
+            next.state = .failed
+            next.isOn = false
+            next.isBusy = false
+            next.lastError = message
+            next.pid = nil
+            next.uptimeSeconds = nil
+            next.configId = nil
+            next.activeConfigName = nil
+            let changed = next != presentationValue
+            presentationValue = next
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+            throw XrayManagerError.noConfigSelected
+        }
+        try performStartTarget(target, commitSelection: false)
+    }
+
+    func disableXray() throws {
+        helperLock.lock()
+        defer { helperLock.unlock() }
+
+        stateLock.lock()
+        var busy = presentationValue
+        busy.isBusy = true
+        let busyChanged = busy != presentationValue
+        presentationValue = busy
+        stateLock.unlock()
+        if busyChanged { notifyUpdate() }
+
+        do {
+            let status = try client.stop()
+            stateLock.lock()
+            localFailure = false
+            var next = presentationValue
+            next.isBusy = false
+            next.helperReachable = true
+            next.state = status.state
+            next.isOn = status.state != .disabled
+            next.pid = status.pid
+            next.uptimeSeconds = status.uptimeSeconds
+            next.configId = status.configId
+            next.lastError = status.lastError
+            if status.state == .disabled {
+                next.pid = nil
+                next.uptimeSeconds = nil
+                next.configId = nil
+                next.activeConfigName = nil
+                next.lastError = nil
+            }
+            let changed = next != presentationValue
+            presentationValue = next
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+        } catch {
+            let message = xrayErrorMessage(error)
+            stateLock.lock()
+            var next = presentationValue
+            next.isBusy = false
+            next.lastError = message
+            if let clientError = error as? XrayHelperClientError {
+                next.helperReachable = helperReachable(after: clientError)
+            }
+            let changed = next != presentationValue
+            presentationValue = next
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+            throw error
+        }
+    }
+
+    func toggleXray() throws {
+        if presentation.isOn {
+            try disableXray()
+        } else {
+            try enableXray()
+        }
+    }
+
+    func refreshStatus() {
+        helperLock.lock()
+        let result: Result<XrayStatus, Error>
+        do {
+            result = .success(try client.status(timeout: 5))
+        } catch {
+            result = .failure(error)
+        }
+        helperLock.unlock()
+
+        switch result {
+        case .success(let status):
+            stateLock.lock()
+            let current = presentationValue
+            var next: XrayPresentation
+            if status.state == .disabled && localFailure && !current.isBusy {
+                next = current
+                next.helperReachable = true
+                next.isOn = false
+                next.pid = nil
+                next.uptimeSeconds = nil
+                next.configId = nil
+                if current.state != .failed {
+                    next.state = .disabled
+                    next.activeConfigName = nil
+                }
+            } else {
+                next = applyStatus(status, to: current, data: dataValue, preserveError: localFailure)
+                if status.state == .disabled && !localFailure {
+                    next.lastError = nil
+                    next.activeConfigName = nil
+                }
+                next.isBusy = current.isBusy
+            }
+            let changed = next != current
+            if changed { presentationValue = next }
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+
+        case .failure(let error):
+            let message = xrayErrorMessage(error)
+            stateLock.lock()
+            var next = presentationValue
+            next.helperReachable = false
+            next.lastError = message
+            if next.state == .running || next.state == .starting {
+                next.state = .failed
+                next.isOn = false
+                next.pid = nil
+                next.uptimeSeconds = nil
+                next.configId = nil
+            }
+            let changed = next != presentationValue
+            if changed { presentationValue = next }
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+        }
+    }
+
+    /// Best-effort synchronous stop for app termination; never throws.
+    func stopForTermination() {
+        helperLock.lock()
+        defer { helperLock.unlock() }
+        _ = try? client.stop(timeout: 8)
+        stateLock.lock()
+        localFailure = false
+        presentationValue.state = .disabled
+        presentationValue.isOn = false
+        presentationValue.isBusy = false
+        presentationValue.pid = nil
+        presentationValue.uptimeSeconds = nil
+        presentationValue.configId = nil
+        presentationValue.activeConfigName = nil
+        stateLock.unlock()
+    }
+
+    // MARK: Selection
+
+    func selectConfig(id: String?) throws {
+        helperLock.lock()
+        defer { helperLock.unlock() }
+
+        if id == nil {
+            try commitData { $0.selectedProfileID = nil }
+            stateLock.lock()
+            var next = presentationValue
+            if !next.isOn && !next.isBusy {
+                localFailure = false
+                next.lastError = nil
+                if next.state == .failed { next.state = .disabled }
+            }
+            presentationValue = next
+            stateLock.unlock()
+            notifyUpdate()
+            return
+        }
+
+        guard let id, let target = data.resolveConfig(id: id) else {
+            throw XrayManagerError.configNotFound
+        }
+        if data.selectedProfileID == id { return }
+
+        let current = presentation
+        let active = current.isOn || current.isBusy || current.state == .running || current.state == .starting
+        if !active {
+            try commitData { $0.selectedProfileID = id }
+            stateLock.lock()
+            localFailure = false
+            var next = presentationValue
+            next.lastError = nil
+            if next.state == .failed { next.state = .disabled }
+            next.pid = nil
+            next.uptimeSeconds = nil
+            next.configId = nil
+            presentationValue = next
+            stateLock.unlock()
+            notifyUpdate()
+            return
+        }
+        try performStartTarget(target, commitSelection: true)
+    }
+
+    // MARK: Store mutations
+
+    func setAutoConnect(_ value: Bool) throws {
+        try commitData { $0.autoConnect = value }
+        notifyUpdate()
+    }
+
+    func addSubscription(url: String,
+                         name: String? = nil,
+                         updateInterval: TimeInterval = XrayAutoUpdatePolicy.defaultInterval) throws -> XraySubscription {
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard XraySubscriptionClient.isValidSubscriptionURL(trimmedURL) else {
+            throw XrayManagerError.invalidSubscriptionURL
+        }
+        let trimmedName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty ? "Subscription \(data.subscriptions.count + 1)" : trimmedName
+        let interval = XrayAutoUpdatePolicy.normalizedInterval(updateInterval)
+        let subscription = XraySubscription(
+            id: UUID().uuidString,
+            name: resolvedName,
+            url: trimmedURL,
+            updateInterval: interval
+        )
+        try commitData { $0.subscriptions.append(subscription) }
+        notifyUpdate()
+        return subscription
+    }
+
+    func setSubscriptionInterval(id: String, seconds: TimeInterval) throws {
+        let normalized = XrayAutoUpdatePolicy.normalizedInterval(seconds)
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            data.subscriptions[index].updateInterval = normalized
+        }
+        notifyUpdate()
+    }
+
+    func removeSubscription(id: String) throws {
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            let removed = data.subscriptions.remove(at: index)
+            let removedIDs = Set(removed.profiles.map(\.id) + removed.importedConfigs.map(\.id))
+            if let selected = data.selectedProfileID, removedIDs.contains(selected) {
+                data.selectedProfileID = nil
+            }
+        }
+        stateLock.lock()
+        subscriptionErrorsValue[id] = nil
+        lastUpdateAttemptsValue[id] = nil
+        stateLock.unlock()
+        notifyUpdate()
+    }
+
+    @discardableResult
+    func refreshSubscription(id: String, now: Date = Date()) throws -> XraySubscription {
+        let existing: XraySubscription
+        stateLock.lock()
+        guard let found = dataValue.subscriptions.first(where: { $0.id == id }) else {
+            stateLock.unlock()
+            throw XrayManagerError.subscriptionNotFound
+        }
+        existing = found
+        lastUpdateAttemptsValue[id] = now
+        stateLock.unlock()
+
+        guard let url = existing.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
+            let error = XrayManagerError.subscriptionMissingURL
+            recordSubscriptionError(id: id, message: xrayErrorMessage(error))
+            throw error
+        }
+
+        do {
+            let fetched = try subscriptionClient.fetchSync(urlString: url)
+            let tags = existing.profiles.first?.tags ?? []
+            let parsed = try XrayParser.parseSubscription(
+                data: fetched.data,
+                headers: fetched.headers,
+                url: url,
+                name: existing.name,
+                id: existing.id,
+                updateInterval: existing.updateInterval,
+                tags: tags,
+                updatedAt: now
+            )
+            let updated = XraySubscriptionReconciler.preservingIDs(in: parsed, from: existing)
+            try commitData { data in
+                guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                    throw XrayManagerError.subscriptionNotFound
+                }
+                let previous = data.subscriptions[index]
+                let oldIDs = Set(previous.profiles.map(\.id) + previous.importedConfigs.map(\.id))
+                let newIDs = Set(updated.profiles.map(\.id) + updated.importedConfigs.map(\.id))
+                data.subscriptions[index] = updated
+                if let selected = data.selectedProfileID,
+                   oldIDs.contains(selected),
+                   !newIDs.contains(selected) {
+                    data.selectedProfileID = nil
+                }
+            }
+            stateLock.lock()
+            subscriptionErrorsValue[id] = nil
+            stateLock.unlock()
+            notifyUpdate()
+            return updated
+        } catch {
+            let message = xrayErrorMessage(error)
+            recordSubscriptionError(id: id, message: message)
+            throw error
+        }
+    }
+
+    @discardableResult
+    func importText(_ text: String, name: String? = nil) throws -> XrayImportResult {
+        let result = try XrayImporter.importText(text, name: name)
+        try storeImport(result)
+        return result
+    }
+
+    @discardableResult
+    func importFile(at url: URL) throws -> XrayImportResult {
+        let result = try XrayImporter.importFile(at: url)
+        try storeImport(result)
+        return result
+    }
+
+    @discardableResult
+    func removeManualConfig(id: String) throws -> Bool {
+        var removed = false
+        try commitData { data in
+            let before = data.profiles.count + data.importedConfigs.count
+            data.profiles.removeAll { $0.id == id }
+            data.importedConfigs.removeAll { $0.id == id }
+            removed = (data.profiles.count + data.importedConfigs.count) != before
+            if removed && data.selectedProfileID == id {
+                data.selectedProfileID = nil
+            }
+        }
+        if removed { notifyUpdate() }
+        return removed
+    }
+
+    /// Refreshes subscriptions whose interval elapsed. Safe to call from refresh ticks.
+    func refreshDueSubscriptionsIfNeeded(now: Date = Date()) {
+        stateLock.lock()
+        if autoUpdateInFlight {
+            stateLock.unlock()
+            return
+        }
+        autoUpdateInFlight = true
+        let attempts = lastUpdateAttemptsValue
+        let subscriptions = dataValue.subscriptions
+        stateLock.unlock()
+
+        defer {
+            stateLock.lock()
+            autoUpdateInFlight = false
+            stateLock.unlock()
+        }
+
+        let due = XrayAutoUpdatePolicy.dueSubscriptions(in: subscriptions, now: now, lastAttempts: attempts)
+        for subscription in due {
+            _ = try? refreshSubscription(id: subscription.id, now: now)
+        }
+    }
+
+    // MARK: Internals
+
+    private func storeImport(_ result: XrayImportResult) throws {
+        guard result.totalCount > 0 else { throw XrayImportError.emptyInput }
+        try commitData { data in
+            data.profiles.append(contentsOf: result.profiles)
+            data.importedConfigs.append(contentsOf: result.importedConfigs)
+            if data.selectedProfileID == nil {
+                data.selectedProfileID = result.profiles.first?.id ?? result.importedConfigs.first?.id
+            }
+        }
+        notifyUpdate()
+    }
+
+    private func recordSubscriptionError(id: String, message: String) {
+        stateLock.lock()
+        subscriptionErrorsValue[id] = message
+        stateLock.unlock()
+        notifyUpdate()
+    }
+
+    /// Assumes `helperLock` is held by the caller.
+    private func performStartTarget(_ target: XrayConfigTarget, commitSelection: Bool) throws {
+        stateLock.lock()
+        var starting = presentationValue
+        starting.isBusy = true
+        starting.state = .starting
+        starting.isOn = true
+        starting.lastError = nil
+        starting.pid = nil
+        starting.uptimeSeconds = nil
+        starting.configId = nil
+        let startingChanged = starting != presentationValue
+        presentationValue = starting
+        stateLock.unlock()
+        if startingChanged { notifyUpdate() }
+
+        do {
+            let configValue = try buildConfigValue(for: target, options: XrayManager.makeBuildOptions())
+            let status = try client.start(config: configValue, configId: target.id)
+            if commitSelection {
+                try commitData { $0.selectedProfileID = target.id }
+            }
+            stateLock.lock()
+            localFailure = false
+            var next = applyStatus(status, to: presentationValue, data: dataValue, preserveError: false)
+            next.isBusy = false
+            next.helperReachable = true
+            next.lastError = status.state == .failed ? (status.lastError ?? "Xray failed") : nil
+            if status.state == .running || status.state == .starting {
+                next.activeConfigName = target.displayName
+                next.configId = status.configId ?? target.id
+            }
+            if next.state == .disabled {
+                next.isOn = false
+                next.pid = nil
+                next.uptimeSeconds = nil
+                next.configId = nil
+                next.activeConfigName = nil
+            }
+            let changed = next != presentationValue
+            presentationValue = next
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+        } catch {
+            let message = xrayErrorMessage(error)
+            let reachableAfter = (error as? XrayHelperClientError).map { helperReachable(after: $0) }
+            let syncStatus: XrayStatus? = commitSelection ? (try? client.status(timeout: 5)) : nil
+
+            stateLock.lock()
+            localFailure = true
+            var next = presentationValue
+            next.isBusy = false
+            next.lastError = message
+            if let syncStatus {
+                next = applyStatus(syncStatus, to: next, data: dataValue, preserveError: true)
+                next.isBusy = false
+                next.lastError = message
+                next.helperReachable = true
+                if next.state == .disabled {
+                    next.isOn = false
+                    next.pid = nil
+                    next.uptimeSeconds = nil
+                    next.configId = nil
+                    next.activeConfigName = nil
+                }
+            } else {
+                next.state = .failed
+                next.isOn = false
+                next.pid = nil
+                next.uptimeSeconds = nil
+                next.configId = nil
+                next.activeConfigName = nil
+                if let reachableAfter {
+                    next.helperReachable = reachableAfter
+                }
+            }
+            let changed = next != presentationValue
+            presentationValue = next
+            stateLock.unlock()
+            if changed { notifyUpdate() }
+            throw error
+        }
+    }
+
+    private func applyStatus(_ status: XrayStatus,
+                             to current: XrayPresentation,
+                             data: XrayStoreData,
+                             preserveError: Bool) -> XrayPresentation {
+        var next = current
+        next.helperReachable = true
+        next.state = status.state
+        next.pid = status.pid
+        next.uptimeSeconds = status.uptimeSeconds
+        next.configId = status.configId
+
+        switch status.state {
+        case .disabled:
+            next.isOn = false
+            next.pid = nil
+            next.uptimeSeconds = nil
+            next.configId = nil
+            if !preserveError {
+                next.lastError = nil
+                next.activeConfigName = nil
+            }
+        case .starting, .running:
+            next.isOn = true
+            if let error = status.lastError, !error.isEmpty {
+                next.lastError = error
+            } else if !preserveError {
+                next.lastError = nil
+            }
+            if let configId = status.configId,
+               let target = data.resolveConfig(id: configId) {
+                next.activeConfigName = target.displayName
+            }
+        case .failed:
+            next.isOn = true
+            next.lastError = status.lastError ?? next.lastError ?? "Xray failed"
+            if status.pid == nil {
+                next.uptimeSeconds = nil
+            }
+            if let configId = status.configId,
+               let target = data.resolveConfig(id: configId) {
+                next.activeConfigName = target.displayName
+            }
+        }
+        return next
+    }
+
+    private func helperReachable(after error: XrayHelperClientError) -> Bool {
+        switch error {
+        case .helperError:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Serializes read-modify-write of the store and persists atomically.
+    private func commitData(_ transform: (inout XrayStoreData) throws -> Void) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        var copy = dataValue
+        try transform(&copy)
+        try store.save(copy)
+        dataValue = copy
+    }
+
+    private func notifyUpdate() {
+        guard let callback = onUpdate else { return }
+        if Thread.isMainThread {
+            callback()
+        } else {
+            DispatchQueue.main.async {
+                callback()
+            }
+        }
+    }
+}
+
+extension XrayManager: CustomStringConvertible, CustomDebugStringConvertible {
+    var description: String {
+        "XrayManager(state: \(presentation.state.rawValue), on: \(presentation.isOn), helperReachable: \(presentation.helperReachable))"
+    }
+    var debugDescription: String { description }
+}
