@@ -148,6 +148,7 @@ struct XrayPresentation: Equatable {
     var lastError: String?
     var helperReachable: Bool = false
     var activeConfigName: String?
+    var isPinging: Bool = false
 
     var stateTitle: String {
         switch state {
@@ -180,6 +181,8 @@ enum XrayManagerError: Error, Equatable, LocalizedError, CustomStringConvertible
     case subscriptionMissingURL
     case storageFailed(String)
     case serializationFailed(String)
+    case invalidPingURL
+    case invalidPingConcurrency
 
     var errorDescription: String? { description }
 
@@ -199,6 +202,10 @@ enum XrayManagerError: Error, Equatable, LocalizedError, CustomStringConvertible
             return "Could not save Xray settings: \(reason)"
         case .serializationFailed(let reason):
             return "Could not prepare Xray config: \(reason)"
+        case .invalidPingURL:
+            return "Enter a valid http(s) ping test URL"
+        case .invalidPingConcurrency:
+            return "Servers pinged at once must be between \(XrayPingSettings.minimumConcurrency) and \(XrayPingSettings.maximumConcurrency)"
         }
     }
 }
@@ -210,6 +217,8 @@ func xrayErrorMessage(_ error: Error) -> String {
     if let error = error as? XrayImportError { return error.description }
     if let error = error as? XrayParseError { return error.description }
     if let error = error as? XrayConfigError { return error.description }
+    if let error = error as? XrayPingError { return error.description }
+    if let error = error as? XrayPingSettingsError { return error.description }
     if let error = error as? XraySubscriptionFetchError { return error.description }
     if let error = error as? XrayHelperClientError { return error.localizedDescription }
     return "Xray operation failed"
@@ -232,18 +241,24 @@ final class XrayManager {
     private var presentationValue = XrayPresentation()
     private var subscriptionErrorsValue: [String: String] = [:]
     private var lastUpdateAttemptsValue: [String: Date] = [:]
+    private var pingResultsValue: [String: XrayPingResult] = [:]
+    private var activePingRunnerValue: XrayPingRunner?
+    private var pingGenerationValue = 0
     private var localFailure = false
     private var autoUpdateInFlight = false
+    private let pingRunnerFactory: () -> XrayPingRunner
 
     private(set) var storeLoadError: String?
     var onUpdate: (() -> Void)?
 
     init(store: XrayStore = XrayStore(),
          client: XrayHelperClient = XrayHelperClient(),
-         subscriptionClient: XraySubscriptionClient = XraySubscriptionClient()) {
+         subscriptionClient: XraySubscriptionClient = XraySubscriptionClient(),
+         pingRunnerFactory: @escaping () -> XrayPingRunner = { XrayPingRunner() }) {
         self.store = store
         self.client = client
         self.subscriptionClient = subscriptionClient
+        self.pingRunnerFactory = pingRunnerFactory
         do {
             dataValue = try store.load()
             storeLoadError = nil
@@ -271,6 +286,18 @@ final class XrayManager {
         stateLock.lock()
         defer { stateLock.unlock() }
         return subscriptionErrorsValue
+    }
+
+    var pingResults: [String: XrayPingResult] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pingResultsValue
+    }
+
+    func pingResult(for id: String) -> XrayPingResult? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pingResultsValue[id]
     }
 
     var selectedTarget: XrayConfigTarget? {
@@ -472,6 +499,7 @@ final class XrayManager {
 
     /// Best-effort synchronous stop for app termination; never throws.
     func stopForTermination() {
+        cancelPing()
         helperLock.lock()
         defer { helperLock.unlock() }
         _ = try? client.stop(timeout: 8)
@@ -540,6 +568,127 @@ final class XrayManager {
         notifyUpdate()
     }
 
+    func updatePingSettings(_ settings: XrayPingSettings) throws {
+        let trimmedURL = settings.testURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard XrayPingSettings.isValidTestURL(trimmedURL) else {
+            throw XrayManagerError.invalidPingURL
+        }
+        guard (XrayPingSettings.minimumConcurrency...XrayPingSettings.maximumConcurrency).contains(settings.concurrency) else {
+            throw XrayManagerError.invalidPingConcurrency
+        }
+        var normalized = settings
+        normalized.testURL = trimmedURL
+        normalized.mode = .keepalive
+        normalized.timeoutSeconds = XrayPingSettings.clampedTimeout(settings.timeoutSeconds)
+        try commitData { $0.pingSettings = normalized }
+        notifyUpdate()
+    }
+
+    func setPingTestURL(_ value: String) throws {
+        var settings = data.pingSettings
+        settings.testURL = value
+        try updatePingSettings(settings)
+    }
+
+    func setPingConcurrency(_ value: Int) throws {
+        var settings = data.pingSettings
+        settings.concurrency = value
+        try updatePingSettings(settings)
+    }
+
+    // MARK: Ping
+
+    /// Pings every profile and imported config in the store. Imported JSON
+    /// configs without a recognizable proxy outbound report a clear failure
+    /// without affecting the other targets.
+    func pingAllProfiles() {
+        let snapshot = data
+        let ids = snapshot.allProfiles.map(\.id) + snapshot.allImportedConfigs.map(\.id)
+        pingProfiles(ids: ids)
+    }
+
+    func pingProfiles(ids: [String]) {
+        let snapshot = data
+        var seen = Set<String>()
+        var targets: [XrayConfigTarget] = []
+        for id in ids where !seen.contains(id) {
+            if let target = snapshot.resolveConfig(id: id) {
+                seen.insert(id)
+                targets.append(target)
+            }
+        }
+        guard !targets.isEmpty else { return }
+
+        let settings = snapshot.pingSettings.sanitized()
+        let runner = pingRunnerFactory()
+        let generation: Int
+
+        stateLock.lock()
+        let previousRunner = activePingRunnerValue
+        activePingRunnerValue = runner
+        pingGenerationValue += 1
+        generation = pingGenerationValue
+        for target in targets {
+            pingResultsValue[target.id] = XrayPingResult.pending(profileID: target.id)
+        }
+        presentationValue.isPinging = true
+        stateLock.unlock()
+        previousRunner?.cancel()
+        notifyUpdate()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else {
+                runner.cancel()
+                return
+            }
+            let results = runner.run(targets: targets, settings: settings) { result in
+                self.stateLock.lock()
+                guard self.pingGenerationValue == generation else {
+                    self.stateLock.unlock()
+                    return
+                }
+                self.pingResultsValue[result.profileID] = result
+                self.stateLock.unlock()
+                self.notifyUpdate()
+            }
+
+            self.stateLock.lock()
+            guard self.pingGenerationValue == generation else {
+                self.stateLock.unlock()
+                return
+            }
+            for result in results {
+                self.pingResultsValue[result.profileID] = result
+            }
+            if self.activePingRunnerValue === runner {
+                self.activePingRunnerValue = nil
+            }
+            self.presentationValue.isPinging = false
+            self.stateLock.unlock()
+            self.notifyUpdate()
+        }
+    }
+
+    func cancelPing() {
+        stateLock.lock()
+        let runner = activePingRunnerValue
+        activePingRunnerValue = nil
+        pingGenerationValue += 1
+        var changed = false
+        let now = Date()
+        for (id, result) in pingResultsValue where result.state == .pending {
+            pingResultsValue[id] = XrayPingResult.cancelled(profileID: id, testedAt: now)
+            changed = true
+        }
+        if presentationValue.isPinging {
+            presentationValue.isPinging = false
+            changed = true
+        }
+        stateLock.unlock()
+        runner?.cancel()
+        if changed { notifyUpdate() }
+    }
+
     func addSubscription(url: String,
                          name: String? = nil,
                          updateInterval: TimeInterval = XrayAutoUpdatePolicy.defaultInterval) throws -> XraySubscription {
@@ -573,12 +722,13 @@ final class XrayManager {
     }
 
     func removeSubscription(id: String) throws {
+        var removedIDs = Set<String>()
         try commitData { data in
             guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
                 throw XrayManagerError.subscriptionNotFound
             }
             let removed = data.subscriptions.remove(at: index)
-            let removedIDs = Set(removed.profiles.map(\.id) + removed.importedConfigs.map(\.id))
+            removedIDs = Set(removed.profiles.map(\.id) + removed.importedConfigs.map(\.id))
             if let selected = data.selectedProfileID, removedIDs.contains(selected) {
                 data.selectedProfileID = nil
             }
@@ -586,6 +736,7 @@ final class XrayManager {
         stateLock.lock()
         subscriptionErrorsValue[id] = nil
         lastUpdateAttemptsValue[id] = nil
+        for key in removedIDs { pingResultsValue[key] = nil }
         stateLock.unlock()
         notifyUpdate()
     }
@@ -674,7 +825,12 @@ final class XrayManager {
                 data.selectedProfileID = nil
             }
         }
-        if removed { notifyUpdate() }
+        if removed {
+            stateLock.lock()
+            pingResultsValue[id] = nil
+            stateLock.unlock()
+            notifyUpdate()
+        }
         return removed
     }
 
