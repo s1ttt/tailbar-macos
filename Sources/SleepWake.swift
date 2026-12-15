@@ -370,8 +370,10 @@ extension AppDelegate {
         let plain = runTailscale(["up"])
         if plain.exitCode == 0 { return (true, plain.output) }
         let reset = runTailscale(["up", "--reset"])
-        guard reset.exitCode == 0 else { return (false, reset.output.isEmpty ? plain.output : reset.output) }
+        // --reset flattens local prefs even when the subsequent up fails
+        // (e.g. logged out or proxy unavailable), so restore them always.
         restorePrefsAfterReset(snapshot.prefs, exitNodeTarget: snapshot.exitNodeTarget)
+        guard reset.exitCode == 0 else { return (false, reset.output.isEmpty ? plain.output : reset.output) }
         return (true, reset.output)
     }
 

@@ -15,28 +15,30 @@ Tailbar сохраняет работоспособность сети посл�
 
 ### В одну команду из GitHub Releases (рекомендуется)
 
-Только приложение (обычный Homebrew `tailscaled`):
+Установка `Tailbar.app` (и Homebrew `tailscale`, если его нет). Один встроенный
+root-helper устанавливается как единственный LaunchDaemon
+`app.tailbar.helperd` (для установки/обновления нужен `sudo`). Старые два
+LaunchDaemon автоматически удаляются:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
 ```
 
-Приложение + опциональный wrapper для INCY/Happ и помощник маршрутов (потребует `sudo`):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
-```
+Флаг `--with-services` оставлен только для совместимости и больше не
+устанавливает отдельные службы.
 
 ### Вручную через DMG / ZIP
 
-1. Установите `brew install tailscale` и запустите службу:
-   `sudo brew services start tailscale` (если не ставите wrapper).
-2. Скачайте `Tailbar-v0.8.0-macos-arm64.dmg` (или `.zip`) из
-   [Releases](https://github.com/s1ttt/tailbar-macos/releases) и перетащите
-   `Tailbar.app` в «Программы».
-3. Откройте приложение. Первый запуск создаёт значок в менюбаре; повторное
-   открытие или пункт **Open Tailbar** показывает окно. Включите
-   Tailscale, пройдите вход и при необходимости выберите exit node.
+1. Установите `brew install tailscale`.
+2. Используйте установщик в одну команду выше (рекомендуется): он ставит
+   `Tailbar.app` и единственный root-helper `app.tailbar.helperd` вместе.
+   При ручной установке DMG/ZIP перетащите `Tailbar.app` в «Программы» и
+   запустите `install-release.sh` (или `./install.sh` из исходников), чтобы
+   установить helper. Само окно приложения не может менять root-маршруты и
+   запускать root `tailscaled`.
+3. Откройте приложение; статус helper — в **Settings → Background helper** и
+   **Diagnostics**. Включите Tailscale, пройдите вход и при необходимости
+   выберите exit node.
 
 Обновляетесь с **Tailnet Bridge 0.5** (`TailscaleMenuBar.app`)? Удалите
 старое приложение и заново включите **Launch at login** — подробности в
@@ -44,7 +46,9 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 
 Бинарный пакет подписан ad-hoc, но не нотариализован Apple. Если macOS
 заблокирует запуск, используйте [официальную процедуру Open Anyway](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
-Подробности сборки из исходников и удаления — в [INSTALL.md](INSTALL.md).
+Единственный root-helper `app.tailbar.helperd` устанавливается обычным
+LaunchDaemon и не требует `SMAppService`/Developer ID. Подробности сборки из
+исходников, миграции и удаления — в [INSTALL.md](INSTALL.md).
 
 ## Значок в менюбаре
 
@@ -68,10 +72,12 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 показывает состояние сети.
 
 Без прокси приложение позволяет подключить Tailscale напрямую. В сети с
-белым списком может понадобиться существующий клиент VLESS/Trojan. В проекте
-есть **необязательные** wrapper и помощник маршрутов INCY TUN; они требуют
-отдельной установки с правами администратора и описаны в
-[NETWORKING.md](NETWORKING.md). Просто установка `.app` их не включает.
+белым списком может понадобиться существующий клиент VLESS/Trojan. В
+`Tailbar.app` встроен один root-helper (`TailbarHelper`), устанавливаемый как
+единственный LaunchDaemon `app.tailbar.helperd`; он запускает проверенные
+shell-скрипты wrapper и watchdog маршрутов/DNS, поэтому для macOS это один
+фоновый элемент вместо старых двух. Подробности в
+[NETWORKING.md](NETWORKING.md).
 
 ## Сон и пробуждение Mac
 
@@ -127,7 +133,7 @@ Tailbar читает состояние и выполняет команды Tai
 а также остановку Tailscale перед сном и возврат после пробуждения. При
 включённом ремонте сети оно может перезапустить Wi-Fi. Маршруты само не
 меняет, прав администратора не требует. Закрытие окна сохраняет менюбар и соединение. **Quit** отключает Tailscale
-(`tailscale down`) и закрывает Tailbar; при установленном wrapper
+(`tailscale down`) и закрывает Tailbar; при активном встроенном helper
 (`TAILBAR_FOLLOW_APP=1` по умолчанию) фоновый процесс `tailscaled` также
 останавливается через пару секунд и снова запускается при следующем открытии
 Tailbar.

@@ -16,6 +16,11 @@ jobs:
       - name: Build and verify app
         run: |
           ./build.sh
+          test -x Tailbar.app/Contents/Library/HelperTools/TailbarHelper
+          test -x Tailbar.app/Contents/Resources/Helper/tailscaled-wrapper.sh
+          test -x Tailbar.app/Contents/Resources/Helper/tailscale-watchdog.sh
+          test -f Tailbar.app/Contents/Resources/Helper/app.tailbar.helperd.plist
+          plutil -lint Tailbar.app/Contents/Resources/Helper/app.tailbar.helperd.plist
           codesign --verify --deep --strict Tailbar.app
       - name: Run AppKit self-tests on Apple Silicon runners
         if: runner.arch == 'ARM64'

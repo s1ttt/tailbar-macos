@@ -243,6 +243,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let launchDate = Date()
     var startupRetryScheduled = false
     var daemonUpdate = DaemonUpdateState()
+    var helperStatus = HelperStatusPresentation()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -271,6 +272,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         RunLoop.main.add(timer!, forMode: .common)
         buildApplicationMenu()
+        refreshHelperStatus()
         startSleepWakeHandling()
         startNetworkHealthMonitor()
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
@@ -303,6 +305,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refresh() {
         if refreshing { refreshAgain = true; return }
+        refreshHelperStatus()
         refreshing = true
         let revision = stateRevision
         let clients = ClientTransportStatus.runningClientsNow()
@@ -311,7 +314,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let prefs = status != nil ? fetchPrefs() : nil
             let profiles = status != nil ? fetchProfiles() : []
             let port = [10808, 10809, 10820].first { self.isPortOpen($0) }
-            let proxy = port.map { "\($0 == 10808 ? "INCY" : "Happ") · 127.0.0.1:\($0)" } ?? "не обнаружен"
+            let proxy = port.map { proxyDisplayLabel(port: $0, runningClients: clients) } ?? "не обнаружен"
             let route = self.readRouteStatus(status)
             DispatchQueue.main.async {
                 if self.stateRevision != revision {
@@ -436,7 +439,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // stopped." while disconnected — only surface it as a warning when
         // we're otherwise Running but something's actually wrong (e.g. a
         // relay is unreachable).
-        if status?.backendState == "Running", let health = status?.health, !health.isEmpty {
+        let health = visibleHealthWarnings(status?.health, localProxyActive: clientTransport.proxyPort != nil)
+        if status?.backendState == "Running", !health.isEmpty {
             description += " — \(health.count) health warning\(health.count == 1 ? "" : "s")"
             base = matrixIcon(.warning)
         }
@@ -855,11 +859,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // shields-up off) — restore whatever the user had before, so
             // every Connect/Log in doesn't quietly drop subnet routing etc.
             let (output, code) = runTailscale(["up", "--reset"])
+            // --reset rewrites persisted prefs to Tailscale defaults before it
+            // contacts control, so a failed/logged-out up still leaves
+            // accept-routes=false behind. Always restore the user's prefs.
+            restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore)
             if code != 0 {
                 let hint = detectedPort == nil ? "\n\nПопытка без локального прокси не удалась. Если сеть блокирует Tailscale, запустите INCY или Happ и повторите подключение." : ""
                 DispatchQueue.main.async { self.showConnectError(output + hint) }
-            } else {
-                restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore)
             }
             DispatchQueue.main.async {
                 self.loginInProgress = false
