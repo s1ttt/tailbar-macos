@@ -171,5 +171,6 @@ func runInterfaceSelfTests() {
           "helper error state preserves the diagnostic message")
     check(helperActionTitle(.openLoginItems) == "Open Login Items & Extensions",
           "helper action button title is stable")
+    runXrayHelperSelfTests()
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }
