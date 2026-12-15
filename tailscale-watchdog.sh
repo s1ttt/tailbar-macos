@@ -203,6 +203,24 @@ EOF
 
   default_if="$(route_if default)"
 
+  # Tailscale's exit-node router can install 198.18.0.0/16 through its own utun
+  # (overlapping INCY's fake-IP & DNS subnet 198.18.0.1/16), breaking macOS DNS
+  # on 198.18.0.1 and leaking INCY fake-IPs into Tailscale. Keep 198.18.0.0/16
+  # pinned to INCY's active utun whenever INCY TUN is up.
+  if $incy_tun; then
+    incy_subnet_if="$(route_if 198.18.0.1)"
+    if [ "$incy_subnet_if" != "$incy_if" ]; then
+      if /sbin/route -n change -net 198.18.0.0/16 -interface "$incy_if" >/dev/null 2>&1; then
+        log "pinned 198.18.0.0/16 to INCY $incy_if (was ${incy_subnet_if:-none})"
+      else
+        /sbin/route -n delete -net 198.18.0.0/16 >/dev/null 2>&1 || true
+        if /sbin/route -n add -net 198.18.0.0/16 -interface "$incy_if" >/dev/null 2>&1; then
+          log "re-added 198.18.0.0/16 via INCY $incy_if (was ${incy_subnet_if:-none})"
+        fi
+      fi
+    fi
+  fi
+
   # Debounce missing default-route restoration (2 ticks = ~6 s) so we never
   # race with Happ/INCY mid-reconnect when they briefly delete and re-add /0.
   if [ -z "$default_if" ]; then

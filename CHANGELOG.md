@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 — pin INCY `198.18.0.0/16` subnet against Tailscale exit-node overlap
+
+- `tailscale-watchdog.sh` now keeps `198.18.0.0/16` pinned to INCY's active
+  `utun` whenever INCY TUN (`198.18.0.2`) is up, preventing Tailscale's
+  exit-node router from hijacking INCY's DNS (`198.18.0.1`) and fake-IPs into
+  Tailscale's tunnel.
+
 ## 0.8.0 — direct Wi-Fi exit nodes & in-app `tailscaled` updates
 
 - **Direct Wi-Fi / Ethernet exit nodes without a proxy:** `tailscale-watchdog.sh`
