@@ -18,8 +18,7 @@ for macOS arm64:
 - License text bundled at `Resources/Licenses/Xray-LICENSE` and copied to
   `Tailbar.app/Contents/Resources/Licenses/Xray-LICENSE`
 
-The helper re-signs the executable for the app bundle but does not modify its
-source code. Corresponding source for v26.11.9 is available at the exact tag
+The build re-signs the unmodified executable for the app bundle. Corresponding source for v26.11.9 is available at the exact tag
 link above. `geoip.dat` and `geosite.dat` from the release archive are
 intentionally not extracted or bundled.
 
