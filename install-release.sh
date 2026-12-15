@@ -97,15 +97,17 @@ migrate_legacy_services() {
 
 install_helper() {
   local helper="/Applications/Tailbar.app/Contents/Library/HelperTools/TailbarHelper"
+  local xray="/Applications/Tailbar.app/Contents/Library/HelperTools/xray"
   local res="/Applications/Tailbar.app/Contents/Resources/Helper"
-  if [ ! -x "$helper" ] || [ ! -f "$res/app.tailbar.helperd.plist" ]; then
-    echo "Error: embedded helper files are missing from /Applications/Tailbar.app." >&2
+  if [ ! -x "$helper" ] || [ ! -x "$xray" ] || [ ! -f "$res/app.tailbar.helperd.plist" ]; then
+    echo "Error: embedded helper files (TailbarHelper, xray, worker scripts) are missing from /Applications/Tailbar.app." >&2
     return 1
   fi
   echo "Installing Tailbar's single root helper LaunchDaemon ($HELPER_LABEL, sudo required)..."
   sudo -v
   sudo install -d -m 755 -o root -g wheel "$HELPER_DIR" "$HELPER_DIR/Resources"
   sudo install -m 755 -o root -g wheel "$helper" "$HELPER_DIR/TailbarHelper"
+  sudo install -m 755 -o root -g wheel "$xray" "$HELPER_DIR/xray"
   sudo install -m 755 -o root -g wheel "$res/tailscaled-wrapper.sh" "$HELPER_DIR/Resources/tailscaled-wrapper.sh"
   sudo install -m 755 -o root -g wheel "$res/tailscale-watchdog.sh" "$HELPER_DIR/Resources/tailscale-watchdog.sh"
   sudo install -m 644 -o root -g wheel "$res/app.tailbar.helperd.plist" "$HELPER_PLIST"
@@ -167,6 +169,8 @@ ditto -x -k "$TMP_DIR/$ZIP_NAME" "$TMP_DIR/extracted"
 APP_SRC="$TMP_DIR/extracted/Tailbar.app"
 test -d "$APP_SRC"
 test -x "$APP_SRC/Contents/Library/HelperTools/TailbarHelper"
+test -x "$APP_SRC/Contents/Library/HelperTools/xray"
+test -f "$APP_SRC/Contents/Resources/Licenses/Xray-LICENSE"
 test -x "$APP_SRC/Contents/Resources/Helper/tailscaled-wrapper.sh"
 test -x "$APP_SRC/Contents/Resources/Helper/tailscale-watchdog.sh"
 test -f "$APP_SRC/Contents/Resources/Helper/app.tailbar.helperd.plist"
