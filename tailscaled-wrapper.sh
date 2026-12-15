@@ -30,12 +30,19 @@ TAILSCALE=/opt/homebrew/opt/tailscale/bin/tailscale
 BREW_LINK=/opt/homebrew/opt/tailscale
 SOCKET=/var/run/tailscaled.socket
 FOLLOW_APP="${TAILBAR_FOLLOW_APP:-1}"
+XRAY_MARKER="${TAILBAR_XRAY_STATE_DIR:-/Library/Application Support/Tailbar/xray}/routes-ready.json"
 
 child_pid=""
 active_proxy=""
 active_target=""
 pending_proxy=""
 proxy_change_polls=0
+active_route_mode=""
+pending_route_mode=""
+route_mode_polls=0
+route_restart_streak=0
+route_restart_window=0
+last_route_restart=0
 app_absent_polls=0
 stuck_polls=0
 healthy_polls=0
@@ -76,6 +83,14 @@ bootstrap_proxy() {
     fi
   done
   return 1
+}
+
+current_route_mode() {
+  if [ -f "$XRAY_MARKER" ]; then
+    printf 'xray'
+  else
+    printf 'legacy'
+  fi
 }
 
 read_status_json() {
@@ -126,7 +141,7 @@ current_binary_target() {
 }
 
 start_child() {
-  local proxy="$1"
+  local proxy="$1" route_mode="${2:-legacy}"
   if [ -n "$proxy" ]; then
     export HTTP_PROXY="$proxy"
     export HTTPS_PROXY="$proxy"
@@ -139,8 +154,11 @@ start_child() {
   child_pid=$!
   active_proxy="$proxy"
   active_target="$(current_binary_target)"
+  active_route_mode="$route_mode"
   pending_proxy=""
   proxy_change_polls=0
+  pending_route_mode=""
+  route_mode_polls=0
   stuck_polls=0
   healthy_polls=0
 }
@@ -174,11 +192,12 @@ while true; do
     app_absent_polls=0
   fi
 
+  route_mode="$(current_route_mode)"
   proxy="$(bootstrap_proxy || true)"
 
   if [ -z "$child_pid" ] || ! kill -0 "$child_pid" 2>/dev/null; then
     stop_child
-    start_child "$proxy"
+    start_child "$proxy" "$route_mode"
     sleep 5
     continue
   fi
@@ -190,7 +209,7 @@ while true; do
     log "tailscaled binary changed ($active_target -> $bin_target); restarting child"
     disconnect_if_running
     stop_child
-    start_child "$proxy"
+    start_child "$proxy" "$route_mode"
     sleep 5
     continue
   fi
@@ -212,11 +231,47 @@ while true; do
     if [ "$proxy_change_polls" -ge "$required_polls" ]; then
       log "proxy changed ($active_proxy -> ${proxy:-direct}) after $proxy_change_polls polls; restarting tailscaled"
       stop_child
-      start_child "$proxy"
+      start_child "$proxy" "$route_mode"
     fi
   else
     pending_proxy=""
     proxy_change_polls=0
+
+    # Xray TUN outer mode changes the default route interface (and pf allows
+    # direct egress only to the Xray server). Restart tailscaled once when the
+    # watchdog routes-ready marker appears/disappears so its underlay sockets
+    # bind to the new default interface. Debounced and capped to avoid storms.
+    if [ "$route_mode" != "$active_route_mode" ]; then
+      if [ "$route_mode" = "$pending_route_mode" ]; then
+        route_mode_polls=$((route_mode_polls + 1))
+      else
+        pending_route_mode="$route_mode"
+        route_mode_polls=1
+      fi
+      required_route_polls=2
+      if [ "$route_mode" = "xray" ]; then required_route_polls=1; fi
+      if [ "$route_mode_polls" -ge "$required_route_polls" ]; then
+        now=$(date +%s)
+        if [ $((now - route_restart_window)) -ge 120 ]; then
+          route_restart_window=$now
+          route_restart_streak=0
+        fi
+        if [ $((now - last_route_restart)) -ge 15 ] && [ "$route_restart_streak" -lt 3 ]; then
+          log "route mode changed ($active_route_mode -> $route_mode); restarting tailscaled"
+          route_restart_streak=$((route_restart_streak + 1))
+          last_route_restart=$now
+          stop_child
+          active_route_mode=""
+          pending_route_mode=""
+          route_mode_polls=0
+          sleep 1
+          continue
+        fi
+      fi
+    else
+      pending_route_mode=""
+      route_mode_polls=0
+    fi
 
     if receive_func_stuck; then
       stuck_polls=$((stuck_polls + 1))
@@ -235,7 +290,11 @@ while true; do
     else
       stuck_polls=0
       healthy_polls=$((healthy_polls + 1))
-      if [ "$healthy_polls" -ge 12 ]; then stuck_restarts=0; fi
+      if [ "$healthy_polls" -ge 12 ]; then
+        stuck_restarts=0
+        route_restart_streak=0
+        route_restart_window=0
+      fi
     fi
   fi
 
