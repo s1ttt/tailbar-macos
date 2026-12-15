@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — single embedded root helper
+## 0.9.0 — single embedded root helper, Happ/INCY/direct exit-node fixes
 
 - Replaced the two separate root LaunchDaemons (`app.tailbar.tailscaled-wrapper`
   and `app.tailbar.route-watchdog`, which appeared as two shell-script document
@@ -26,6 +26,17 @@
   `/usr/local/libexec/tailbar` scripts before installing the single new helper.
   `install-release.sh --with-services` remains a deprecated compatibility
   alias.
+- `tailscale-watchdog.sh` now reacts within ~1–2 s, supports exit nodes over
+  Happ TUN (redirecting Happ's public IPv4 prefixes to Tailscale with
+  interface-scoped endpoint routes so `tailscaled` UDP/DERP stays alive),
+  installs an interface-scoped default via `en0` in direct Wi-Fi mode so
+  `tailscaled` underlay sockets are not blackholed, and keeps MagicDNS above
+  INCY's Fake-IP resolver via a temporary `scutil` DNS override.
+- UI: local proxy label now distinguishes Happ vs INCY on `:10808`; the false
+  macOS Screen Time warning is hidden while a local proxy is active; prefs are
+  restored even when `tailscale up --reset` fails; Settings/Diagnostics show
+  the single background-helper status.
+- Self-tests: 80 passing checks.
 
 ## 0.8.1 — pin INCY `198.18.0.0/16` subnet against Tailscale exit-node overlap
 

@@ -65,13 +65,13 @@ the helper is embedded in the app and installed by this script.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.8.1-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.9.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.8.1-macos-arm64.zip.sha256
-   unzip Tailbar-v0.8.1-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.9.0-macos-arm64.zip.sha256
+   unzip Tailbar-v0.9.0-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run

@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
       shift
       VERSION="${1:-}"
       VERSION="${VERSION#v}"
-      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.8.1)" >&2; exit 1; }
+      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.9.0)" >&2; exit 1; }
       ;;
     --no-launch) LAUNCH=false ;;
     -h|--help)
