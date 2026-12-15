@@ -164,9 +164,12 @@ private final class HelperController {
         logEverything("received signal \(signalNumber); stopping supervised helpers")
 
         socketServer?.stop()
-        xraySupervisor?.shutdown()
 
+        // Stop the bash workers first so the watchdog's TERM trap removes
+        // routes/marker/scoped defaults while fail-closed is still active;
+        // xraySupervisor.shutdown() then stops Xray and releases the pf anchor.
         for child in children { child.terminate() }
+        xraySupervisor?.shutdown()
 
         // Give both bash workers time to run their TERM traps: the wrapper
         // disconnects/stops tailscaled cleanly and the watchdog removes its
