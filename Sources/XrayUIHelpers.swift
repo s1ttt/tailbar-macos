@@ -126,6 +126,7 @@ enum XraySortOrder: String, CaseIterable, Identifiable {
     case name = "name"
     case protocolName = "protocol"
     case subscription = "subscription"
+    case ping = "ping"
 
     var id: String { rawValue }
 
@@ -134,6 +135,7 @@ enum XraySortOrder: String, CaseIterable, Identifiable {
         case .name: return "Name"
         case .protocolName: return "Protocol"
         case .subscription: return "Subscription"
+        case .ping: return "Ping"
         }
     }
 }
@@ -153,6 +155,7 @@ struct XrayServerRow: Identifiable, Equatable {
     let subscriptionID: String?
     let subscriptionName: String
     let tags: [String]
+    let pingResult: XrayPingResult?
 
     var isImportedConfig: Bool { kind == .importedConfig }
 
@@ -208,7 +211,8 @@ func xrayEndpointLabel(host: String, port: Int) -> String {
 
 func xrayServerRows(from data: XrayStoreData,
                     query: String = "",
-                    sort: XraySortOrder = .name) -> [XrayServerRow] {
+                    sort: XraySortOrder = .name,
+                    pingResults: [String: XrayPingResult] = [:]) -> [XrayServerRow] {
     var rows: [XrayServerRow] = []
 
     for profile in data.allProfiles {
@@ -221,7 +225,8 @@ func xrayServerRows(from data: XrayStoreData,
             securityTransport: "\(xraySecurityLabel(profile.security)) · \(xrayTransportLabel(profile.transport.type))",
             subscriptionID: profile.subscriptionID,
             subscriptionName: data.subscriptionName(for: profile.subscriptionID),
-            tags: profile.tags
+            tags: profile.tags,
+            pingResult: pingResults[profile.id]
         ))
     }
 
@@ -236,7 +241,8 @@ func xrayServerRows(from data: XrayStoreData,
             securityTransport: config.isFullConfig ? "Full JSON config" : "Partial JSON config",
             subscriptionID: config.subscriptionID,
             subscriptionName: data.subscriptionName(for: config.subscriptionID),
-            tags: config.tags
+            tags: config.tags,
+            pingResult: pingResults[config.id]
         ))
     }
 
@@ -264,6 +270,27 @@ func xrayServerRows(from data: XrayStoreData,
         rows.sort { lhs, rhs in
             let ordered = lhs.subscriptionName.localizedCaseInsensitiveCompare(rhs.subscriptionName)
             if ordered != .orderedSame { return ordered == .orderedAscending }
+            return compareNames(lhs, rhs)
+        }
+    case .ping:
+        func rank(_ result: XrayPingResult?) -> Int {
+            guard let result else { return 4 }
+            switch result.state {
+            case .success: return 0
+            case .pending: return 1
+            case .failure: return 2
+            case .cancelled: return 3
+            }
+        }
+        rows.sort { lhs, rhs in
+            let leftRank = rank(lhs.pingResult)
+            let rightRank = rank(rhs.pingResult)
+            if leftRank != rightRank { return leftRank < rightRank }
+            if let leftLatency = lhs.pingResult?.latencyMs,
+               let rightLatency = rhs.pingResult?.latencyMs,
+               leftLatency != rightLatency {
+                return leftLatency < rightLatency
+            }
             return compareNames(lhs, rhs)
         }
     }
