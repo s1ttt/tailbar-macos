@@ -13,6 +13,9 @@ enum XraySubscriptionFetchError: Error, Equatable, LocalizedError, CustomStringC
     case httpStatus(Int)
     case emptyResponse
     case transport(String)
+    case hwidRequired
+    case hwidBlocked
+    case hwidLimitReached
 
     var errorDescription: String? { description }
 
@@ -31,6 +34,12 @@ enum XraySubscriptionFetchError: Error, Equatable, LocalizedError, CustomStringC
             return "Subscription server returned an empty response"
         case .transport(let reason):
             return "Could not download subscription: \(reason)"
+        case .hwidRequired:
+            return "Subscription server requires HWID: enable Send HWID in Settings and refresh"
+        case .hwidBlocked:
+            return "This device is blocked by the subscription server (HWID blocked)"
+        case .hwidLimitReached:
+            return "HWID device limit reached: remove a device in the panel or use another device ID"
         }
     }
 }
@@ -109,6 +118,25 @@ final class XraySubscriptionClient {
                 completion(.failure(.notHTTP))
                 return
             }
+            var responseHeaders: [String: String] = [:]
+            for (key, value) in httpResponse.allHeaderFields {
+                if let key = key as? String, let value = value as? String {
+                    responseHeaders[key.lowercased()] = value
+                }
+            }
+            // 3x-ui signals HWID gate failures through headers as well as 404/200.
+            if responseHeaders["x-hwid-blocked"]?.lowercased() == "true" {
+                completion(.failure(.hwidBlocked))
+                return
+            }
+            if responseHeaders["x-hwid-max-devices-reached"]?.lowercased() == "true" {
+                completion(.failure(.hwidLimitReached))
+                return
+            }
+            if responseHeaders["x-hwid-not-supported"]?.lowercased() == "true" {
+                completion(.failure(.hwidRequired))
+                return
+            }
             guard (200...299).contains(httpResponse.statusCode) else {
                 completion(.failure(.httpStatus(httpResponse.statusCode)))
                 return
@@ -117,13 +145,7 @@ final class XraySubscriptionClient {
                 completion(.failure(.emptyResponse))
                 return
             }
-            var headers: [String: String] = [:]
-            for (key, value) in httpResponse.allHeaderFields {
-                if let key = key as? String, let value = value as? String {
-                    headers[key.lowercased()] = value
-                }
-            }
-            completion(.success(XraySubscriptionFetchResult(data: data, headers: headers)))
+            completion(.success(XraySubscriptionFetchResult(data: data, headers: responseHeaders)))
         }.resume()
     }
 
@@ -809,9 +831,21 @@ final class XrayManager {
         do {
             let requestData = data
             let headers = XraySubscriptionClient.deviceHeaders(hwid: requestData.hwid, sendHWID: requestData.sendHWID)
-            let fetched = try subscriptionClient.fetchSync(urlString: url, headers: headers)
+            let fetched: XraySubscriptionFetchResult
+            do {
+                fetched = try subscriptionClient.fetchSync(urlString: url, headers: headers)
+            } catch let error as XraySubscriptionFetchError {
+                // One short retry helps with flaky mobile networks/whitelist
+                // handshakes without making the user press Refresh again.
+                if case .transport = error {
+                    Thread.sleep(forTimeInterval: 0.5)
+                    fetched = try subscriptionClient.fetchSync(urlString: url, headers: headers)
+                } else {
+                    throw error
+                }
+            }
             let tags = existing.profiles.first?.tags ?? []
-            let parsed = try XrayParser.parseSubscription(
+            var parsed = try XrayParser.parseSubscription(
                 data: fetched.data,
                 headers: fetched.headers,
                 url: url,
@@ -821,6 +855,13 @@ final class XrayManager {
                 tags: tags,
                 updatedAt: now
             )
+            if let serverInterval = XrayParser.parseSubscriptionUpdateInterval(headers: fetched.headers) {
+                parsed.updateInterval = XrayAutoUpdatePolicy.normalizedInterval(serverInterval)
+            }
+            if let title = XrayParser.parseSubscriptionTitle(headers: fetched.headers),
+               existing.name.isEmpty || existing.name.hasPrefix("Subscription ") {
+                parsed.name = title
+            }
             let updated = XraySubscriptionReconciler.preservingIDs(in: parsed, from: existing)
             try commitData { data in
                 guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
