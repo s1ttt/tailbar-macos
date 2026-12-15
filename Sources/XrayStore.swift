@@ -16,19 +16,22 @@ struct XrayStoreData: Codable, Equatable {
     var importedConfigs: [XrayImportedConfig]
     var selectedProfileID: String?
     var autoConnect: Bool
+    var pingSettings: XrayPingSettings
 
     init(schemaVersion: Int = XrayStoreData.currentSchemaVersion,
          subscriptions: [XraySubscription] = [],
          profiles: [XrayProfile] = [],
          importedConfigs: [XrayImportedConfig] = [],
          selectedProfileID: String? = nil,
-         autoConnect: Bool = false) {
+         autoConnect: Bool = false,
+         pingSettings: XrayPingSettings = .default) {
         self.schemaVersion = schemaVersion
         self.subscriptions = subscriptions
         self.profiles = profiles
         self.importedConfigs = importedConfigs
         self.selectedProfileID = selectedProfileID
         self.autoConnect = autoConnect
+        self.pingSettings = pingSettings
     }
 
     enum CodingKeys: String, CodingKey {
@@ -38,6 +41,7 @@ struct XrayStoreData: Codable, Equatable {
         case importedConfigs
         case selectedProfileID
         case autoConnect
+        case pingSettings
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +53,8 @@ struct XrayStoreData: Codable, Equatable {
         importedConfigs = try container.decodeIfPresent([XrayImportedConfig].self, forKey: .importedConfigs) ?? []
         selectedProfileID = try container.decodeIfPresent(String.self, forKey: .selectedProfileID)
         autoConnect = try container.decodeIfPresent(Bool.self, forKey: .autoConnect) ?? false
+        let decodedPingSettings = (try? container.decodeIfPresent(XrayPingSettings.self, forKey: .pingSettings)) ?? .default
+        pingSettings = decodedPingSettings.sanitized()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -59,6 +65,7 @@ struct XrayStoreData: Codable, Equatable {
         try container.encode(importedConfigs, forKey: .importedConfigs)
         try container.encodeIfPresent(selectedProfileID, forKey: .selectedProfileID)
         try container.encode(autoConnect, forKey: .autoConnect)
+        try container.encode(pingSettings.sanitized(), forKey: .pingSettings)
     }
 }
 

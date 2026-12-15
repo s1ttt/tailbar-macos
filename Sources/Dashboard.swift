@@ -48,6 +48,10 @@ final class DashboardModel: ObservableObject {
     @Published var xrayNewSubscriptionInterval: TimeInterval = XrayAutoUpdatePolicy.defaultInterval
     @Published var xrayNotice: String?
     @Published var xrayActionError: String?
+    @Published var xrayPingResults: [String: XrayPingResult] = [:]
+    @Published var xrayPingURLDraft: String = XrayPingSettings.defaultTestURL
+    @Published var xrayPingConcurrencyDraft: String = "\(XrayPingSettings.defaultConcurrency)"
+    var xrayPingSettingsSynced: XrayPingSettings?
     var onConnect: (() -> Void)?
     var onExit: ((String) -> Void)?
     var onHideDock: ((Bool) -> Void)?
@@ -73,6 +77,10 @@ final class DashboardModel: ObservableObject {
     var onXrayRemoveManualConfig: ((String) -> Void)?
     var onXraySetAutoConnect: ((Bool) -> Void)?
     var onXrayRefreshStatus: (() -> Void)?
+    var onXrayPingAll: (() -> Void)?
+    var onXrayPingConfig: ((String) -> Void)?
+    var onXrayCancelPing: (() -> Void)?
+    var onXraySetPingSettings: ((String, Int) -> Void)?
 
     var running: Bool { status?.backendState == "Running" && prefs?.LoggedOut != true }
     var healthWarnings: [String] {
@@ -117,7 +125,9 @@ final class DashboardModel: ObservableObject {
         guard let id = status?.exitNodeStatus?.ID else { return "None" }
         return rows.first { $0.id == id }?.name ?? "Selected exit node"
     }
-    var xrayRows: [XrayServerRow] { xrayServerRows(from: xrayData, query: query, sort: xraySort) }
+    var xrayRows: [XrayServerRow] {
+        xrayServerRows(from: xrayData, query: query, sort: xraySort, pingResults: xrayPingResults)
+    }
     var xraySelectedTarget: XrayConfigTarget? { xrayData.resolveConfig(id: xrayData.selectedProfileID) }
     var xrayActiveConfigID: String? {
         guard xrayPresentation.state == .running || xrayPresentation.state == .starting else { return nil }
@@ -442,6 +452,10 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onXrayRemoveManualConfig: ((String) -> Void)? { didSet { model.onXrayRemoveManualConfig = onXrayRemoveManualConfig } }
     var onXraySetAutoConnect: ((Bool) -> Void)? { didSet { model.onXraySetAutoConnect = onXraySetAutoConnect } }
     var onXrayRefreshStatus: (() -> Void)? { didSet { model.onXrayRefreshStatus = onXrayRefreshStatus } }
+    var onXrayPingAll: (() -> Void)? { didSet { model.onXrayPingAll = onXrayPingAll } }
+    var onXrayPingConfig: ((String) -> Void)? { didSet { model.onXrayPingConfig = onXrayPingConfig } }
+    var onXrayCancelPing: (() -> Void)? { didSet { model.onXrayCancelPing = onXrayCancelPing } }
+    var onXraySetPingSettings: ((String, Int) -> Void)? { didSet { model.onXraySetPingSettings = onXraySetPingSettings } }
     var onClose: (() -> Void)?
 
     init() {

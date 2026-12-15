@@ -175,6 +175,7 @@ func runInterfaceSelfTests() {
     runXrayHelperSelfTests()
     runXrayNetworkSelfTests()
     runXrayUISelfTests()
+    runXrayPingSelfTests()
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }
 
