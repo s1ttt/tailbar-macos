@@ -1,0 +1,278 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+extension AppDelegate {
+    // MARK: Setup / refresh hooks
+
+    func configureXrayIntegration() {
+        let manager = xrayManager
+        manager.onUpdate = { [weak self] in
+            let apply = {
+                self?.updateDashboard()
+                if let self, !self.trackingMenu {
+                    self.rebuildMenu(status: self.currentStatus)
+                }
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.async(execute: apply)
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            manager.handleLaunch()
+            manager.refreshDueSubscriptionsIfNeeded()
+        }
+    }
+
+    /// Called from the regular refresh timer/menu refresh. Polls the helper and
+    /// lets the manager refresh due subscriptions in the background.
+    func xrayTick() {
+        let manager = xrayManager
+        DispatchQueue.global(qos: .utility).async {
+            manager.refreshStatus()
+            manager.refreshDueSubscriptionsIfNeeded()
+        }
+    }
+
+    func updateXrayDashboardFields() {
+        guard let dashboard else { return }
+        dashboard.model.xrayData = xrayManager.data
+        dashboard.model.xrayPresentation = xrayManager.presentation
+        dashboard.model.xraySubscriptionErrors = xrayManager.subscriptionErrors
+    }
+
+    // MARK: Menu bar
+
+    func buildXrayMenu() -> NSMenu {
+        let manager = xrayManager
+        let snapshot = manager.data
+        let presentation = manager.presentation
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+
+        let status = NSMenuItem(title: "Status: \(presentation.statusSummary)", action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        submenu.addItem(status)
+
+        if !presentation.helperReachable {
+            let helper = NSMenuItem(title: presentation.helperLine, action: nil, keyEquivalent: "")
+            helper.isEnabled = false
+            submenu.addItem(helper)
+        }
+
+        let toggle = NSMenuItem(title: presentation.isOn ? "Turn Xray Off" : "Turn Xray On",
+                                action: #selector(toggleXrayMenuAction(_:)),
+                                keyEquivalent: "")
+        toggle.target = self
+        toggle.state = presentation.isOn ? .on : .off
+        toggle.isEnabled = !presentation.isBusy
+        toggle.toolTip = presentation.isOn
+            ? "Stop the Xray TUN tunnel; Tailscale runs directly"
+            : "Start the Xray TUN tunnel and run Tailscale over it"
+        submenu.addItem(toggle)
+
+        let selectedName = snapshot.resolveConfig(id: snapshot.selectedProfileID)?.displayName ?? "None"
+        let current = NSMenuItem(title: "Profile: \(selectedName)", action: nil, keyEquivalent: "")
+        current.isEnabled = false
+        current.toolTip = "Currently selected Xray profile"
+        submenu.addItem(current)
+
+        submenu.addItem(.separator())
+
+        let choose = NSMenuItem(title: "Choose Profile", action: nil, keyEquivalent: "")
+        let chooseMenu = NSMenu()
+        let rows = xrayServerRows(from: snapshot, sort: .name)
+        if rows.isEmpty {
+            let empty = NSMenuItem(title: "No profiles available", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            chooseMenu.addItem(empty)
+        }
+        for row in rows {
+            let item = NSMenuItem(title: "\(row.name) — \(row.protocolLabel)",
+                                  action: #selector(selectXrayProfileFromMenu(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = row.id
+            item.state = snapshot.selectedProfileID == row.id ? .on : .off
+            item.toolTip = "\(row.endpoint) · \(row.securityTransport) · \(row.subscriptionName)"
+            chooseMenu.addItem(item)
+        }
+        choose.submenu = chooseMenu
+        choose.isEnabled = !rows.isEmpty && !presentation.isBusy
+        submenu.addItem(choose)
+
+        submenu.addItem(.separator())
+
+        if let error = presentation.lastError, !error.isEmpty {
+            let errorItem = NSMenuItem(title: "Error: \(error)", action: nil, keyEquivalent: "")
+            errorItem.isEnabled = false
+            errorItem.toolTip = error
+            submenu.addItem(errorItem)
+        }
+
+        let manage = NSMenuItem(title: "Manage Xray…", action: #selector(showXrayDashboard(_:)), keyEquivalent: "")
+        manage.target = self
+        submenu.addItem(manage)
+
+        return submenu
+    }
+
+    // MARK: Dashboard callback wiring (called from AppLifecycle.showDashboard)
+
+    func wireXrayCallbacks(on controller: DashboardController) {
+        controller.onXrayToggle = { [weak self] in self?.xrayToggleAction() }
+        controller.onXraySelectConfig = { [weak self] id in self?.xraySelectConfig(id: id) }
+        controller.onXrayAddSubscription = { [weak self] url, name, interval in
+            self?.xrayAddSubscription(url: url, name: name, interval: interval)
+        }
+        controller.onXrayRefreshSubscription = { [weak self] id in self?.xrayRefreshSubscription(id: id) }
+        controller.onXrayRemoveSubscription = { [weak self] id in self?.xrayRemoveSubscription(id: id) }
+        controller.onXraySetSubscriptionInterval = { [weak self] id, seconds in
+            self?.xraySetSubscriptionInterval(id: id, seconds: seconds)
+        }
+        controller.onXrayImportText = { [weak self] text in self?.xrayImportText(text) }
+        controller.onXrayImportFile = { [weak self] in self?.xrayImportFileAction() }
+        controller.onXrayRemoveManualConfig = { [weak self] id in self?.xrayRemoveManualConfig(id: id) }
+        controller.onXraySetAutoConnect = { [weak self] value in self?.xraySetAutoConnect(value) }
+        controller.onXrayRefreshStatus = { [weak self] in self?.xrayTick() }
+    }
+
+    // MARK: Actions
+
+    func xrayToggleAction() {
+        let manager = xrayManager
+        performXrayWork { try manager.toggleXray(); return nil }
+    }
+
+    func xraySelectConfig(id: String) {
+        let manager = xrayManager
+        performXrayWork { try manager.selectConfig(id: id); return nil }
+    }
+
+    func xrayAddSubscription(url: String, name: String, interval: TimeInterval) {
+        let manager = xrayManager
+        performXrayWork { [weak self] in
+            let subscription = try manager.addSubscription(url: url, name: name, updateInterval: interval)
+            DispatchQueue.main.async {
+                self?.dashboard?.model.xrayNewSubscriptionURL = ""
+                self?.dashboard?.model.xrayNewSubscriptionName = ""
+            }
+            _ = try manager.refreshSubscription(id: subscription.id)
+            return "Subscription added and updated"
+        }
+    }
+
+    func xrayRefreshSubscription(id: String) {
+        let manager = xrayManager
+        performXrayWork {
+            do {
+                let updated = try manager.refreshSubscription(id: id)
+                let count = updated.profiles.count + updated.importedConfigs.count
+                return "Subscription updated (\(count) item\(count == 1 ? "" : "s"))"
+            } catch {
+                // The manager stores the message per subscription; the card shows it.
+                return nil
+            }
+        }
+    }
+
+    func xrayRemoveSubscription(id: String) {
+        let manager = xrayManager
+        performXrayWork { try manager.removeSubscription(id: id); return "Subscription removed" }
+    }
+
+    func xraySetSubscriptionInterval(id: String, seconds: TimeInterval) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.setSubscriptionInterval(id: id, seconds: seconds)
+            return "Auto-update set to every \(XrayAutoUpdatePolicy.intervalLabel(seconds))"
+        }
+    }
+
+    func xrayImportText(_ text: String) {
+        let manager = xrayManager
+        performXrayWork { [weak self] in
+            let result = try manager.importText(text)
+            DispatchQueue.main.async { self?.dashboard?.model.xrayImportText = "" }
+            return result.summary
+        }
+    }
+
+    func xrayImportFileAction() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "Import Xray Config"
+        panel.prompt = "Import"
+        panel.allowedContentTypes = [UTType.json, UTType.plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let manager = xrayManager
+        performXrayWork { try manager.importFile(at: url).summary }
+    }
+
+    func xrayRemoveManualConfig(id: String) {
+        let manager = xrayManager
+        performXrayWork {
+            let removed = try manager.removeManualConfig(id: id)
+            return removed ? "Removed imported config" : nil
+        }
+    }
+
+    func xraySetAutoConnect(_ value: Bool) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.setAutoConnect(value)
+            return value ? "Xray will start automatically at launch" : "Xray auto-start disabled"
+        }
+    }
+
+    private func performXrayWork(_ work: @escaping () throws -> String?) {
+        let manager = xrayManager
+        if let dashboard {
+            dashboard.model.xrayActionError = nil
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome: Result<String?, Error>
+            do {
+                outcome = .success(try work())
+            } catch {
+                outcome = .failure(error)
+            }
+            switch outcome {
+            case .success(let notice):
+                DispatchQueue.main.async {
+                    self.dashboard?.model.xrayActionError = nil
+                    self.dashboard?.model.xrayNotice = notice
+                    self.updateDashboard()
+                    if !self.trackingMenu { self.rebuildMenu(status: self.currentStatus) }
+                }
+            case .failure(let error):
+                let message = xrayErrorMessage(error)
+                let duplicate = manager.presentation.lastError == message
+                DispatchQueue.main.async {
+                    self.dashboard?.model.xrayActionError = duplicate ? nil : message
+                    self.dashboard?.model.xrayNotice = nil
+                    self.updateDashboard()
+                    if !self.trackingMenu { self.rebuildMenu(status: self.currentStatus) }
+                }
+            }
+        }
+    }
+
+    @objc func toggleXrayMenuAction(_ sender: NSMenuItem) {
+        xrayToggleAction()
+    }
+
+    @objc func selectXrayProfileFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        xraySelectConfig(id: id)
+    }
+
+    @objc func showXrayDashboard(_ sender: Any?) {
+        showDashboard(nil)
+        dashboard?.model.chooseSection("Xray")
+    }
+}

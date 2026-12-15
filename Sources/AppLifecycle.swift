@@ -80,6 +80,7 @@ extension AppDelegate {
             controller.onClose = {
                 if UserDefaults.standard.bool(forKey: "hideDockWhenClosed") { NSApp.setActivationPolicy(.accessory) }
             }
+            wireXrayCallbacks(on: controller)
             dashboard = controller
         }
         updateDashboard()
@@ -122,10 +123,15 @@ extension AppDelegate {
 
         let state = currentStatus?.backendState
         let shouldDisconnect = state == "Running" || state == "Starting"
-        guard shouldDisconnect else { return .terminateNow }
+        let manager = xrayManager
 
         DispatchQueue.global(qos: .userInitiated).async {
-            self.takeTailscaleDown()
+            // Stop Xray before/alongside Tailscale so the app never leaves the
+            // helper's Xray TUN (and any fail-closed guard) behind on quit.
+            manager.stopForTermination()
+            if shouldDisconnect {
+                self.takeTailscaleDown()
+            }
             DispatchQueue.main.async {
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
@@ -151,6 +157,7 @@ extension AppDelegate {
         dashboard?.model.daemonUpdate = daemonUpdate
         dashboard?.model.helper = helperStatus
         dashboard?.model.startingService = currentStatus == nil && Date().timeIntervalSince(launchDate) < 15
+        updateXrayDashboardFields()
         dashboard?.update(status: currentStatus, prefs: currentPrefs,
                           busy: loginInProgress || commandInProgress || repairingNetwork || daemonUpdate.updating,
                           proxy: proxyStatus, route: routeStatus)
