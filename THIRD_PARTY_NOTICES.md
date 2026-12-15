@@ -8,8 +8,9 @@ installed Homebrew `tailscale` command-line tool and the macOS system tools
 
 ## Xray-core
 
-Tailbar.app embeds the unmodified `xray` executable from Xray-core v26.11.9
-for macOS arm64:
+Tailbar.app embeds the unmodified `xray` executable and the `geoip.dat` /
+`geosite.dat` routing datasets from the official Xray-core v26.11.9
+`Xray-macos-arm64-v8a.zip` release for macOS arm64:
 
 - Project: Xray-core — https://github.com/XTLS/Xray-core
 - Exact source tag: https://github.com/XTLS/Xray-core/tree/v26.11.9
@@ -18,9 +19,10 @@ for macOS arm64:
 - License text bundled at `Resources/Licenses/Xray-LICENSE` and copied to
   `Tailbar.app/Contents/Resources/Licenses/Xray-LICENSE`
 
-The build re-signs the unmodified executable for the app bundle. Corresponding source for v26.11.9 is available at the exact tag
-link above. `geoip.dat` and `geosite.dat` from the release archive are
-intentionally not extracted or bundled.
+The build re-signs the unmodified executable for the app bundle.
+Corresponding source for v26.11.9 is available at the exact tag link above.
+The geodata files are installed next to the helper's `xray` executable so
+Xray can resolve `geoip:` / `geosite:` routing rules.
 
 Tailscale is a trademark of Tailscale Inc. INCY and Happ are products of their
 respective owners. These names are used only to identify compatibility.
