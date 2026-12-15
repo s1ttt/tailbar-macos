@@ -99,7 +99,13 @@ func incyTunnelPresent(ifconfig: String) -> Bool {
     return false
 }
 
-/// INCY TUN (198.18.0.0/15) or Happ TUN (169.254.10.0/24) on a utun interface.
+/// Xray TUN (default gateway 172.19.0.1/30 -> local 172.19.0.2, or the
+/// IPv6 gateway from the Xray TUN profile) on a utun interface.
+func xrayTunnelPresent(ifconfig: String) -> Bool {
+    XrayTunDetector.detect(ifconfig: ifconfig, parameters: XrayTunParameters()) != nil
+}
+
+/// INCY TUN (198.18.0.0/15), Happ TUN (169.254.10.0/24) or Xray TUN on a utun interface.
 func clientTunnelPresent(ifconfig: String) -> Bool {
     var iface = ""
     for line in ifconfig.split(separator: "\n") {
@@ -113,7 +119,7 @@ func clientTunnelPresent(ifconfig: String) -> Bool {
             return true
         }
     }
-    return false
+    return xrayTunnelPresent(ifconfig: ifconfig)
 }
 
 private func netstatRows(_ netstat: String) -> [[Substring]] {
