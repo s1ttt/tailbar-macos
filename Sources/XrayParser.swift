@@ -178,6 +178,38 @@ enum XrayParser {
         return nil
     }
 
+    /// `Profile-Update-Interval` is expressed in hours by 3x-ui/Hiddify-compatible
+    /// panels. Returns a sanitized interval in seconds.
+    static func parseSubscriptionUpdateInterval(headers: [String: String]) -> TimeInterval? {
+        for (key, value) in headers where key.lowercased() == "profile-update-interval" {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let hours = Double(trimmed), hours.isFinite, hours > 0 else { continue }
+            return min(max(hours * 3600, 300), 365 * 24 * 3600)
+        }
+        return nil
+    }
+
+    /// Decodes plain, percent-encoded or `base64:` `Profile-Title` values.
+    static func parseSubscriptionTitle(headers: [String: String]) -> String? {
+        for (key, value) in headers where key.lowercased() == "profile-title" {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.lowercased().hasPrefix("base64:") {
+                let payload = String(trimmed.dropFirst(7))
+                if let data = decodeBase64Flexible(payload),
+                   let decoded = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !decoded.isEmpty {
+                    return decoded
+                }
+                return nil
+            }
+            let decoded = trimmed.contains("%") ? (trimmed.removingPercentEncoding ?? trimmed) : trimmed
+            let cleaned = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        return nil
+    }
+
     /// Imports Xray JSON (single config object or array of configs) as pass-through configs.
     static func parseImportedJSON(_ data: Data,
                                   name: String? = nil,

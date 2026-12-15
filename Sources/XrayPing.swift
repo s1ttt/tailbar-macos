@@ -785,7 +785,7 @@ enum XrayPingHTTPProbe {
 
         switch mode {
         case .keepalive:
-            let session = URLSession(configuration: proxyConfiguration(port: port, timeout: timeout))
+            let session = makeSession(port: port, timeout: timeout)
             token.onCancel { session.invalidateAndCancel() }
             defer { session.invalidateAndCancel() }
             return probePairInSameSession(session: session, url: url, timeout: timeout, token: token)
@@ -805,11 +805,17 @@ enum XrayPingHTTPProbe {
         }
     }
 
+    private static func makeSession(port: Int, timeout: TimeInterval) -> URLSession {
+        URLSession(configuration: proxyConfiguration(port: port, timeout: timeout),
+                   delegate: XrayPingRedirectBlocker.shared,
+                   delegateQueue: nil)
+    }
+
     private static func probeWithFreshSession(port: Int,
                                               url: URL,
                                               timeout: TimeInterval,
                                               token: XrayPingCancelToken) -> Result<Int, XrayPingProbeError> {
-        let session = URLSession(configuration: proxyConfiguration(port: port, timeout: timeout))
+        let session = makeSession(port: port, timeout: timeout)
         token.onCancel { session.invalidateAndCancel() }
         defer { session.invalidateAndCancel() }
         return performOnce(session: session, url: url, timeout: timeout, token: token)
@@ -859,7 +865,7 @@ enum XrayPingHTTPProbe {
             } else if let error {
                 outcome = .failure(mapTransportError(error))
             } else if let httpResponse = response as? HTTPURLResponse {
-                if (200...399).contains(httpResponse.statusCode) {
+                if (200...299).contains(httpResponse.statusCode) {
                     outcome = .success(latencyMs)
                 } else {
                     outcome = .failure(.httpStatus(httpResponse.statusCode))
@@ -900,6 +906,19 @@ enum XrayPingHTTPProbe {
         default:
             return .network("Network error \(urlError.code.rawValue)")
         }
+    }
+}
+
+private final class XrayPingRedirectBlocker: NSObject, URLSessionTaskDelegate {
+    static let shared = XrayPingRedirectBlocker()
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // A captive portal redirect is not a working proxy path to the test URL.
+        completionHandler(nil)
     }
 }
 

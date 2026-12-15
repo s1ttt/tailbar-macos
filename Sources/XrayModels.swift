@@ -249,8 +249,12 @@ struct XraySubscriptionUserInfo: Codable, Equatable, Sendable {
         return (upload ?? 0) + (download ?? 0)
     }
 
+    /// `total == 0` is the standard "unlimited" marker used by 3x-ui and
+    /// other panels; missing total also means unknown/unlimited.
+    var isUnlimited: Bool { total == 0 }
+
     var remaining: Int64? {
-        guard let total, let used else { return nil }
+        guard let total, total > 0, let used else { return nil }
         return max(0, total - used)
     }
 

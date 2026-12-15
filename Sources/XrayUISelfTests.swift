@@ -306,6 +306,8 @@ func runXrayUISelfTests() {
           "Recent failed attempt suppresses repeated auto-refresh")
     check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow, lastAttempt: dueNow.addingTimeInterval(-4000)),
           "Old attempt allows retry")
+    check(XrayAutoUpdatePolicy.isDue(policySub, now: dueNow, lastAttempt: dueNow.addingTimeInterval(-301)),
+          "Failed attempt retries after 5 minutes even when interval is longer")
     policySub.updateInterval = 60
     policySub.updatedAt = dueNow.addingTimeInterval(-200)
     check(!XrayAutoUpdatePolicy.isDue(policySub, now: dueNow),
@@ -689,6 +691,28 @@ func runXrayUISelfTests() {
           XraySubscriptionClient.detectSubscriptionURL(in: "vless://id@example.com:443") == nil &&
           XraySubscriptionClient.detectSubscriptionURL(in: "ftp://example.com/sub") == nil,
           "Pasted subscription URL is detected only for a single http(s) URL")
+
+    // MARK: Server headers: unlimited quota, interval, title and HWID errors
+
+    let unlimitedInfo = XraySubscriptionUserInfo(upload: 100, download: 250, total: 0, expire: 0)
+    check(unlimitedInfo.isUnlimited && unlimitedInfo.remaining == nil &&
+          XrayFormatting.trafficLine(for: unlimitedInfo) == "Used 350 B · Unlimited" &&
+          XrayFormatting.expiryLine(for: unlimitedInfo, now: fixedNow) == "No expiry date",
+          "total=0 is shown as unlimited traffic and expire=0 as no expiry")
+    let updateHeaders = ["profile-update-interval": "4"]
+    check(XrayParser.parseSubscriptionUpdateInterval(headers: updateHeaders) == 4 * 3600 &&
+          XrayParser.parseSubscriptionUpdateInterval(headers: ["profile-update-interval": "0"]) == nil &&
+          XrayParser.parseSubscriptionUpdateInterval(headers: [:]) == nil,
+          "Profile-Update-Interval is converted from hours")
+    let titleB64 = "base64:" + Data("🇸🇪 Sweden".utf8).base64EncodedString()
+    check(XrayParser.parseSubscriptionTitle(headers: ["profile-title": titleB64]) == "🇸🇪 Sweden" &&
+          XrayParser.parseSubscriptionTitle(headers: ["Profile-Title": "My%20VPN"]) == "My VPN" &&
+          XrayParser.parseSubscriptionTitle(headers: [:]) == nil,
+          "Profile-Title decodes base64 and percent-encoded values")
+    check(XraySubscriptionFetchError.hwidRequired.description.contains("Send HWID") &&
+          XraySubscriptionFetchError.hwidBlocked.description.contains("blocked") &&
+          XraySubscriptionFetchError.hwidLimitReached.description.contains("limit reached"),
+          "HWID server errors have clear user-facing messages")
 }
 
 private final class XrayMockHelper {
