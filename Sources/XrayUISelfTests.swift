@@ -656,6 +656,39 @@ func runXrayUISelfTests() {
     let reconciledRename = XraySubscriptionReconciler.preservingIDs(in: renamedSub, from: subscriptionOne)
     check(reconciledRename.profiles.first?.id == profileA.id && reconciledRename.profiles.first?.name == "Renamed Alpha",
           "Subscription reconciliation matches by source URI even when the name changes")
+
+    // MARK: Subscription URL detection and HWID request settings
+
+    check(minimalDecoded.sendHWID && minimalDecoded.hwid.isEmpty,
+          "Legacy store defaults to sending HWID with an empty ID to be generated")
+    let defaultStoreData = XrayStoreData()
+    check(defaultStoreData.sendHWID && defaultStoreData.hwid.count >= 32,
+          "New store generates a stable per-install HWID and enables sending by default")
+    let legacyURL = tempStoreURL("legacy-hwid")
+    try! FileManager.default.createDirectory(at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data("{\"schemaVersion\":1}".utf8).write(to: legacyURL)
+    let legacyManager = XrayManager(store: XrayStore(fileURL: legacyURL), client: missingClient)
+    check(!legacyManager.data.hwid.isEmpty && legacyManager.data.sendHWID &&
+          (try! legacyManager.store.load()).hwid == legacyManager.data.hwid,
+          "Manager generates and persists HWID for legacy stores")
+    try! legacyManager.setSendHWID(false)
+    check(!legacyManager.data.sendHWID && !(try! legacyManager.store.load()).sendHWID,
+          "Manager persists HWID sending toggle")
+    let hwidHeaders = XraySubscriptionClient.deviceHeaders(hwid: "  device-123456  ", sendHWID: true)
+    check(hwidHeaders["X-HWID"] == "device-123456" &&
+          hwidHeaders["X-Device-OS"] == "macOS" &&
+          hwidHeaders["X-Ver-OS"]?.isEmpty == false &&
+          hwidHeaders["X-Device-Model"] == "Mac",
+          "HWID headers match 3x-ui device gate headers")
+    check(XraySubscriptionClient.deviceHeaders(hwid: "device-123456", sendHWID: false).isEmpty &&
+          XraySubscriptionClient.deviceHeaders(hwid: "   ", sendHWID: true).isEmpty,
+          "HWID headers are omitted when disabled or empty")
+    check(XraySubscriptionClient.detectSubscriptionURL(in: "  https://sub.example.com/path/token  ") ==
+          "https://sub.example.com/path/token" &&
+          XraySubscriptionClient.detectSubscriptionURL(in: "https://sub.example.com/a\nhttps://sub.example.com/b") == nil &&
+          XraySubscriptionClient.detectSubscriptionURL(in: "vless://id@example.com:443") == nil &&
+          XraySubscriptionClient.detectSubscriptionURL(in: "ftp://example.com/sub") == nil,
+          "Pasted subscription URL is detected only for a single http(s) URL")
 }
 
 private final class XrayMockHelper {

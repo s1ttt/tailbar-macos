@@ -153,6 +153,7 @@ extension AppDelegate {
         controller.onXrayImportFile = { [weak self] in self?.xrayImportFileAction() }
         controller.onXrayRemoveManualConfig = { [weak self] id in self?.xrayRemoveManualConfig(id: id) }
         controller.onXraySetAutoConnect = { [weak self] value in self?.xraySetAutoConnect(value) }
+        controller.onXraySetSendHWID = { [weak self] value in self?.xraySetSendHWID(value) }
         controller.onXrayRefreshStatus = { [weak self] in self?.xrayTick() }
         controller.onXrayPingAll = { [weak self] in self?.xrayPingAll() }
         controller.onXrayPingConfig = { [weak self] id in self?.xrayPingConfig(id: id) }
@@ -215,6 +216,11 @@ extension AppDelegate {
     }
 
     func xrayImportText(_ text: String) {
+        if let subscriptionURL = XraySubscriptionClient.detectSubscriptionURL(in: text) {
+            DispatchQueue.main.async { self.dashboard?.model.xrayImportText = "" }
+            xrayAddSubscription(url: subscriptionURL, name: "", interval: XrayAutoUpdatePolicy.defaultInterval)
+            return
+        }
         let manager = xrayManager
         performXrayWork { [weak self] in
             let result = try manager.importText(text)
@@ -249,6 +255,16 @@ extension AppDelegate {
         performXrayWork {
             try manager.setAutoConnect(value)
             return value ? "Xray will start automatically at launch" : "Xray auto-start disabled"
+        }
+    }
+
+    func xraySetSendHWID(_ value: Bool) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.setSendHWID(value)
+            return value
+                ? "HWID will be sent when refreshing subscriptions"
+                : "HWID will not be sent when refreshing subscriptions"
         }
     }
 
