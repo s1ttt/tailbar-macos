@@ -3,8 +3,10 @@
 Tailbar talks only to a Homebrew `tailscaled` through the pinned local
 socket. The app can start or stop Tailscale, select an exit node, and display
 status. Its sleep and repair features may also stop and restore Tailscale and
-restart Wi-Fi (see below). It does not implement VLESS, Trojan, SOCKS, a TUN interface, or routing
-itself. Those functions belong to separately installed software.
+restart Wi-Fi (see below). Tailbar also embeds Xray-core v26.11.9 and can run
+its TUN inbound as an outer tunnel with Tailscale inside it (see
+[XRAY.md](XRAY.md)); VLESS/Trojan/SOCKS proxy support and the Xray UI belong
+to that layer, not to the legacy route helper.
 
 ## Three modes
 
@@ -13,6 +15,7 @@ itself. Those functions belong to separately installed software.
 | Ordinary network (direct Wi-Fi / Ethernet) | Direct `tailscaled` access; route helper adds IPv4 `/1` routes when an exit node is selected | Connects without a local proxy and routes exit-node traffic reliably without official Tailscale.app. |
 | INCY/Happ local listener | Optional wrapper sets `HTTP_PROXY`/`HTTPS_PROXY` for `tailscaled` on startup | Shows listener status. The wrapper chooses 10808, 10809, then 10820. |
 | INCY TUN + exit node | INCY supplies the underlay; route helper adds IPv4 `/1` routes through Tailscale | Displays Tailscale and exit-node state. |
+| Xray TUN (outer tunnel) | Xray TUN carries public internet (or Tailscale exit-node traffic); tailscaled underlay runs through Xray TUN via scoped routes; fail-closed pf anchor active while enabled | Routes/DNS/conflict/fail-closed handled by `XrayNetworkGuard` + `tailscale-watchdog.sh`; legacy direct/Happ/INCY path is untouched when Xray is off. |
 
 The dot in the menu bar reports **process/listener state**, not successful
 end-to-end traffic. Amber means an INCY/Happ app is running without a detected
@@ -35,12 +38,56 @@ node is turned off, the helper removes its `/1` routes and immediately restores
 the physical `default` route (via `scutil`/saved gateway) if `tailscaled`
 deleted it.
 
-This behavior is **IPv4 only**. It does not establish IPv6 or DNS routing,
-prevent leaks, guarantee a working exit node, or act as a kill switch. It also
-depends on INCY preserving specific underlay routes to its own server/DNS.
-Different INCY versions or other VPN clients may behave differently. An
-abrupt crash can leave the helper's routes behind because route ownership is
-kept in memory; check `netstat -rn -f inet` before repairing routes manually.
+This legacy behavior is **IPv4 only**. It does not establish IPv6 or DNS
+routing, prevent leaks, guarantee a working exit node, or act as a kill switch.
+It also depends on INCY preserving specific underlay routes to its own
+server/DNS. Different INCY versions or other VPN clients may behave
+differently. An abrupt crash can leave the helper's routes behind because
+route ownership is kept in memory; check `netstat -rn -f inet` before repairing
+routes manually.
+
+## Xray TUN mode (outer tunnel + fail-closed)
+
+When Xray is enabled through the helper IPC (`start`), the helper writes a
+root-only state file (`/Library/Application Support/Tailbar/xray/state.json`)
+and engages a pf anchor `com.apple/tailbar-xray-failclosed` for the whole
+session. Direct physical egress is blocked except loopback, LAN/DHCP, system
+DNS and the resolved Xray proxy endpoint IPs; TUN traffic (`utun*`) is allowed.
+While Xray is `starting`, `failed`/restarting, missing its TUN, or crashed,
+there is no working Xray TUN path, so public internet stays blocked
+(fail-closed). Explicit `stop()`, helper `SIGTERM`/`SIGINT`/`SIGHUP`, config
+writes failing, and helper restart emergency cleanup flush the anchor and
+release the pf token; app quit calls `stop()` so no permanent block remains.
+
+`tailscale-watchdog.sh` reads `state.json`, detects the Xray utun by its
+configured gateways (default `172.19.0.1/30` / `172.19.0.2` or IPv6 gateway;
+distinct from INCY `198.18.0.2` and Happ `169.254.10.*`) and manages routes:
+
+- Xray's macOS TUN installs eight protected IPv4/IPv6 prefixes rather than a
+  literal `/0`; those prefixes carry public internet via the Xray utun.
+- The watchdog installs/scopes the default route so `tailscaled` picks the
+  Xray TUN as its default interface; `tailscaled-wrapper.sh` restarts
+  `tailscaled` once, debounced and capped, when the Xray `routes-ready` marker
+  appears/disappears so underlay sockets rebind to the Xray utun.
+- `100.64.0.0/10` (including MagicDNS `100.100.100.100`) and
+  `fd7a:115c:a1e0::/48` are pinned to the Tailscale utun; accepted subnet
+  routes installed by tailscaled stay more specific.
+- With a Tailscale exit node active, `0.0.0.0/1`, `128.0.0.0/1` and all Xray
+  protected IPv4 prefixes go through the Tailscale utun; an interface-scoped
+  default and scoped host routes for Tailscale endpoints via the Xray TUN keep
+  tailscaled's underlay from looping. Without an exit node, public internet
+  follows the Xray TUN and the tailnet follows the Tailscale utun.
+- Happ/INCY TUN running at the same time: Xray outer has priority; conflicting
+  public-prefix/default routes are removed/logged while enabled and legacy
+  routes are restored on stop if the client TUN is still present.
+- Xray TUN does not change system DNS; MagicDNS stays on Tailscale and tailnet
+  domains do not enter Xray TUN. The legacy exit-node DNS override remains
+  active only in the legacy INCY branch.
+- Wake detection resets Xray route ownership and restores the physical
+  default, holds briefly, then reconfigures the chain after the uplink is up;
+  the pf anchor remains engaged meanwhile. SleepWake/NetworkHealth treat an
+  Xray TUN as an active client tunnel (they wait for it after wake and do not
+  bounce Wi-Fi while it is active).
 
 ## Sleep and wake
 
@@ -67,6 +114,12 @@ and wake**, on by default):
    preferences as the Connect button does.
 4. It waits for `Running` and, with an exit node selected, a `tailscale ping`
    to it. If either fails, it cycles once more and then notifies you.
+
+When an Xray TUN is present before sleep, the wake wait also requires the Xray
+TUN to be back (the watchdog rebuilds its routes and the fail-closed anchor
+stays active during reconfiguration). The watchdog's own wake handling holds
+legacy `/1` routes for 20 s; in Xray mode it resets Xray route state, holds 5 s
+and rebuilds the chain.
 
 The same cycle is available at any time as **Reconnect Tailscale** in the menu
 bar menu and in Settings. If you quit the app or it is not running during
@@ -157,8 +210,12 @@ Developer ID signature.
 
 The helper also exposes a narrow root-owned Unix socket at
 `/var/run/tailbar-helper.sock` for JSON-lines `start`/`stop`/`status` control
-of Xray; see [XRAY.md](XRAY.md). TUN/route/DNS/fail-closed enforcement for the
-Xray→Tailscale layering is not yet implemented.
+of Xray; see [XRAY.md](XRAY.md). PR7 adds `XrayNetworkGuard` (fail-closed pf
+anchor + root state file/marker + emergency cleanup), Xray routing/conflict/DNS
+cleanup in `tailscale-watchdog.sh`, Xray route-mode handling in
+`tailscaled-wrapper.sh`, and Xray TUN detection in SleepWake/NetworkHealth. The
+full route/fail-closed design and live-test checklist are in
+[XRAY.md](XRAY.md).
 
 ## Read-only checks
 
