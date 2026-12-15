@@ -213,38 +213,38 @@ enum XrayConfigSanitizer {
     /// logging disabled so credentials/URLs are never recorded.
     static func sanitized(_ value: JSONValue) throws -> JSONValue {
         guard case .object(var root) = value else {
-            throw XrayConfigError.invalid("config must be a JSON object")
+            throw XrayConfigSanitizerError.invalid("config must be a JSON object")
         }
 
         guard let inboundsValue = root["inbounds"] else {
-            throw XrayConfigError.invalid("config is missing required non-empty \"inbounds\" array")
+            throw XrayConfigSanitizerError.invalid("config is missing required non-empty \"inbounds\" array")
         }
         guard case .array(let inbounds) = inboundsValue, !inbounds.isEmpty else {
-            throw XrayConfigError.invalid("\"inbounds\" must be a non-empty array")
+            throw XrayConfigSanitizerError.invalid("\"inbounds\" must be a non-empty array")
         }
         try validateEntries(inbounds, field: "inbounds")
 
         guard let outboundsValue = root["outbounds"] else {
-            throw XrayConfigError.invalid("config is missing required non-empty \"outbounds\" array")
+            throw XrayConfigSanitizerError.invalid("config is missing required non-empty \"outbounds\" array")
         }
         guard case .array(let outbounds) = outboundsValue, !outbounds.isEmpty else {
-            throw XrayConfigError.invalid("\"outbounds\" must be a non-empty array")
+            throw XrayConfigSanitizerError.invalid("\"outbounds\" must be a non-empty array")
         }
         try validateEntries(outbounds, field: "outbounds")
 
         for optionalObject in ["routing", "dns", "policy"] {
             if let entry = root[optionalObject], entry.objectValue == nil {
-                throw XrayConfigError.invalid("\"\(optionalObject)\" must be a JSON object")
+                throw XrayConfigSanitizerError.invalid("\"\(optionalObject)\" must be a JSON object")
             }
         }
 
         var log: [String: JSONValue]
         if let logValue = root["log"] {
             guard let existing = logValue.objectValue else {
-                throw XrayConfigError.invalid("\"log\" must be a JSON object")
+                throw XrayConfigSanitizerError.invalid("\"log\" must be a JSON object")
             }
             if let level = existing["loglevel"], level.stringValue == nil {
-                throw XrayConfigError.invalid("\"log.loglevel\" must be a string")
+                throw XrayConfigSanitizerError.invalid("\"log.loglevel\" must be a string")
             }
             log = existing
         } else {
@@ -263,10 +263,10 @@ enum XrayConfigSanitizer {
     private static func validateEntries(_ entries: [JSONValue], field: String) throws {
         for (index, entry) in entries.enumerated() {
             guard let object = entry.objectValue else {
-                throw XrayConfigError.invalid("\"\(field)[\(index)]\" must be a JSON object")
+                throw XrayConfigSanitizerError.invalid("\"\(field)[\(index)]\" must be a JSON object")
             }
             guard let protocolValue = object["protocol"], let name = protocolValue.stringValue, !name.isEmpty else {
-                throw XrayConfigError.invalid("\"\(field)[\(index)].protocol\" must be a non-empty string")
+                throw XrayConfigSanitizerError.invalid("\"\(field)[\(index)].protocol\" must be a non-empty string")
             }
         }
     }
@@ -278,7 +278,7 @@ enum XrayConfigSanitizer {
     }
 }
 
-enum XrayConfigError: Error, LocalizedError, Equatable {
+enum XrayConfigSanitizerError: Error, LocalizedError, Equatable {
     case invalid(String)
     case serializationFailed(String)
 
