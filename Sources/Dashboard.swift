@@ -38,6 +38,16 @@ final class DashboardModel: ObservableObject {
     @Published var daemonUpdate = DaemonUpdateState()
     @Published var helper = HelperStatusPresentation()
     @Published var startingService = false
+    @Published var xrayData = XrayStoreData()
+    @Published var xrayPresentation = XrayPresentation()
+    @Published var xraySubscriptionErrors: [String: String] = [:]
+    @Published var xraySort: XraySortOrder = .name
+    @Published var xrayImportText = ""
+    @Published var xrayNewSubscriptionURL = ""
+    @Published var xrayNewSubscriptionName = ""
+    @Published var xrayNewSubscriptionInterval: TimeInterval = XrayAutoUpdatePolicy.defaultInterval
+    @Published var xrayNotice: String?
+    @Published var xrayActionError: String?
     var onConnect: (() -> Void)?
     var onExit: ((String) -> Void)?
     var onHideDock: ((Bool) -> Void)?
@@ -52,6 +62,17 @@ final class DashboardModel: ObservableObject {
     var onCheckDaemonUpdate: (() -> Void)?
     var onUpgradeDaemon: (() -> Void)?
     var onOpenLoginItems: (() -> Void)?
+    var onXrayToggle: (() -> Void)?
+    var onXraySelectConfig: ((String) -> Void)?
+    var onXrayAddSubscription: ((String, String, TimeInterval) -> Void)?
+    var onXrayRefreshSubscription: ((String) -> Void)?
+    var onXrayRemoveSubscription: ((String) -> Void)?
+    var onXraySetSubscriptionInterval: ((String, TimeInterval) -> Void)?
+    var onXrayImportText: ((String) -> Void)?
+    var onXrayImportFile: (() -> Void)?
+    var onXrayRemoveManualConfig: ((String) -> Void)?
+    var onXraySetAutoConnect: ((Bool) -> Void)?
+    var onXrayRefreshStatus: (() -> Void)?
 
     var running: Bool { status?.backendState == "Running" && prefs?.LoggedOut != true }
     var healthWarnings: [String] {
@@ -95,6 +116,12 @@ final class DashboardModel: ObservableObject {
     var exitName: String {
         guard let id = status?.exitNodeStatus?.ID else { return "None" }
         return rows.first { $0.id == id }?.name ?? "Selected exit node"
+    }
+    var xrayRows: [XrayServerRow] { xrayServerRows(from: xrayData, query: query, sort: xraySort) }
+    var xraySelectedTarget: XrayConfigTarget? { xrayData.resolveConfig(id: xrayData.selectedProfileID) }
+    var xrayActiveConfigID: String? {
+        guard xrayPresentation.state == .running || xrayPresentation.state == .starting else { return nil }
+        return xrayPresentation.configId
     }
     func chooseSection(_ name: String) { section = name; query = ""; selected = nil }
     func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
@@ -142,9 +169,15 @@ private struct DashboardView: View {
         HStack(spacing: 0) {
             sidebar.frame(width: 250)
             Divider()
-            deviceList.frame(minWidth: 290, idealWidth: 330, maxWidth: 410)
-            Divider()
-            details.frame(minWidth: 270, maxWidth: .infinity, maxHeight: .infinity)
+            if model.section == "Xray" {
+                XrayListView(model: model).frame(minWidth: 290, idealWidth: 330, maxWidth: 410)
+                Divider()
+                XrayDetailsView(model: model).frame(minWidth: 270, maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                deviceList.frame(minWidth: 290, idealWidth: 330, maxWidth: 410)
+                Divider()
+                details.frame(minWidth: 270, maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: Binding(get: { model.sheet != nil }, set: { if !$0 { model.sheet = nil } })) {
@@ -164,6 +197,7 @@ private struct DashboardView: View {
             }.buttonStyle(.plain).padding(.bottom, 2)
             navigation("Devices", symbol: "laptopcomputer.and.iphone")
             navigation("Exit Nodes", symbol: "rectangle.portrait.and.arrow.right")
+            navigation("Xray", symbol: "network")
             Spacer()
             Button { model.sheet = "Diagnostics" } label: {
                 HStack(alignment: .top, spacing: 8) {
@@ -397,6 +431,17 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onCheckDaemonUpdate: (() -> Void)? { didSet { model.onCheckDaemonUpdate = onCheckDaemonUpdate } }
     var onUpgradeDaemon: (() -> Void)? { didSet { model.onUpgradeDaemon = onUpgradeDaemon } }
     var onOpenLoginItems: (() -> Void)? { didSet { model.onOpenLoginItems = onOpenLoginItems } }
+    var onXrayToggle: (() -> Void)? { didSet { model.onXrayToggle = onXrayToggle } }
+    var onXraySelectConfig: ((String) -> Void)? { didSet { model.onXraySelectConfig = onXraySelectConfig } }
+    var onXrayAddSubscription: ((String, String, TimeInterval) -> Void)? { didSet { model.onXrayAddSubscription = onXrayAddSubscription } }
+    var onXrayRefreshSubscription: ((String) -> Void)? { didSet { model.onXrayRefreshSubscription = onXrayRefreshSubscription } }
+    var onXrayRemoveSubscription: ((String) -> Void)? { didSet { model.onXrayRemoveSubscription = onXrayRemoveSubscription } }
+    var onXraySetSubscriptionInterval: ((String, TimeInterval) -> Void)? { didSet { model.onXraySetSubscriptionInterval = onXraySetSubscriptionInterval } }
+    var onXrayImportText: ((String) -> Void)? { didSet { model.onXrayImportText = onXrayImportText } }
+    var onXrayImportFile: (() -> Void)? { didSet { model.onXrayImportFile = onXrayImportFile } }
+    var onXrayRemoveManualConfig: ((String) -> Void)? { didSet { model.onXrayRemoveManualConfig = onXrayRemoveManualConfig } }
+    var onXraySetAutoConnect: ((Bool) -> Void)? { didSet { model.onXraySetAutoConnect = onXraySetAutoConnect } }
+    var onXrayRefreshStatus: (() -> Void)? { didSet { model.onXrayRefreshStatus = onXrayRefreshStatus } }
     var onClose: (() -> Void)?
 
     init() {
