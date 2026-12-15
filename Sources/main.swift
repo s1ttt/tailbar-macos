@@ -244,6 +244,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var startupRetryScheduled = false
     var daemonUpdate = DaemonUpdateState()
     var helperStatus = HelperStatusPresentation()
+    lazy var xrayManager = XrayManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -261,6 +262,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        configureXrayIntegration()
 
         // The menu-bar app is only a UI. Do not change the daemon state when
         // the UI launches: this would disconnect an already-working VPN and
@@ -305,6 +307,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refresh() {
         if refreshing { refreshAgain = true; return }
+        xrayTick()
         refreshHelperStatus()
         refreshing = true
         let revision = stateRevision
@@ -547,6 +550,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         exit.submenu = buildExitNodeMenu(status: status)
         exit.isEnabled = state == "Running" && !busy
         menu.addItem(exit)
+        let xrayItem = NSMenuItem(title: "Xray", action: nil, keyEquivalent: "")
+        xrayItem.submenu = buildXrayMenu()
+        xrayItem.isEnabled = true
+        menu.addItem(xrayItem)
         if !networkHealth.problems.isEmpty && !repairingNetwork {
             let warning = NSMenuItem(title: networkHealth.line, action: #selector(repairNetwork(_:)), keyEquivalent: "")
             warning.target = self
