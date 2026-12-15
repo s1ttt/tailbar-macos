@@ -1,9 +1,19 @@
 import AppKit
 
+var selfTestFailureCount = 0
+
+func selfTestCheck(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if condition() {
+        print("PASS: \(message)")
+    } else {
+        selfTestFailureCount += 1
+        print("FAIL: \(message)")
+    }
+}
+
 func runInterfaceSelfTests() {
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        guard condition() else { fatalError("FAIL: \(message)") }
-        print("PASS: \(message)")
+        selfTestCheck(condition(), message)
     }
     let sample = Data("{\n\t\"State\":5,\"nested\":{\"text\":\"} { \\\" Привет\"}\n}\n{\"State\":6}\n".utf8)
     var parser = JSONObjectStream()
@@ -181,8 +191,7 @@ func runInterfaceSelfTests() {
 
 func runXraySelfTests() {
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        guard condition() else { fatalError("FAIL: \(message)") }
-        print("PASS: \(message)")
+        selfTestCheck(condition(), message)
     }
     func expectParseError(_ uri: String, _ expected: XrayParseError, _ message: String) {
         do {

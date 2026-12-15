@@ -2,14 +2,8 @@ import Darwin
 import Foundation
 
 func runXrayPingSelfTests() {
-    var failures = 0
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        if condition() {
-            print("PASS: \(message)")
-        } else {
-            failures += 1
-            print("FAIL: \(message)")
-        }
+        selfTestCheck(condition(), message)
     }
 
     // MARK: Settings defaults, validation and clamping
@@ -473,5 +467,4 @@ func runXrayPingSelfTests() {
           dashboardModel.xrayRows.first?.pingResult == sortPings["sort-b"],
           "Dashboard model binds ping results into rows and sorting")
 
-    _ = failures
 }

@@ -2,8 +2,7 @@ import Foundation
 
 func runXrayNetworkSelfTests() {
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        guard condition() else { fatalError("FAIL: \(message)") }
-        print("PASS: \(message)")
+        selfTestCheck(condition(), message)
     }
 
     // MARK: State file schema / Codable round-trip

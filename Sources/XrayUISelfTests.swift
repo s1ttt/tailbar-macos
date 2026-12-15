@@ -2,14 +2,8 @@ import Darwin
 import Foundation
 
 func runXrayUISelfTests() {
-    var failures = 0
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        if condition() {
-            print("PASS: \(message)")
-        } else {
-            failures += 1
-            print("FAIL: \(message)")
-        }
+        selfTestCheck(condition(), message)
     }
 
     var tempDirectories: [URL] = []

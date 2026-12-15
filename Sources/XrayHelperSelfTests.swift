@@ -3,8 +3,7 @@ import Foundation
 
 func runXrayHelperSelfTests() {
     func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-        guard condition() else { fatalError("FAIL: \(message)") }
-        print("PASS: \(message)")
+        selfTestCheck(condition(), message)
     }
 
     // JSON config embedding, structural validation and log sanitizing.
