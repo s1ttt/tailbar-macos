@@ -111,10 +111,29 @@ struct XrayListView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(maxWidth: 140)
+            .frame(maxWidth: 115)
             Spacer(minLength: 0)
+            if model.xrayPresentation.isPinging {
+                Button("Cancel") { model.onXrayCancelPing?() }
+                    .controlSize(.small)
+                    .help("Stop the current ping batch")
+            } else {
+                Button("Ping all") { model.onXrayPingAll?() }
+                    .controlSize(.small)
+                    .disabled(!hasAnyConfigs)
+                    .help("Ping every server through its Xray outbound (via Proxy GET)")
+            }
             Text("\(model.xrayRows.count) server\(model.xrayRows.count == 1 ? "" : "s")")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func pingColor(_ result: XrayPingResult) -> Color {
+        switch result.state {
+        case .success: return .green
+        case .pending: return .orange
+        case .failure: return .red
+        case .cancelled: return .secondary
         }
     }
 
@@ -129,6 +148,13 @@ struct XrayListView: View {
                         .frame(width: 8, height: 8)
                     Text(row.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 0)
+                    if let result = row.pingResult {
+                        Text(XrayPingFormatting.shortLabel(for: result))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(pingColor(result))
+                            .lineLimit(1)
+                            .help(XrayPingFormatting.label(for: result))
+                    }
                     if active {
                         Text("Active").font(.system(size: 10, weight: .semibold)).foregroundStyle(.green)
                     }
@@ -144,7 +170,7 @@ struct XrayListView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(row.name), \(row.protocolLabel), \(row.endpoint), \(row.securityTransport)")
+        .accessibilityLabel("\(row.name), \(row.protocolLabel), \(row.endpoint), \(row.securityTransport), ping \(XrayPingFormatting.label(for: row.pingResult))")
     }
 }
 
@@ -158,11 +184,18 @@ struct XrayDetailsView: View {
                 selectedSection
                 importSection
                 subscriptionsSection
+                pingSection
                 autoUpdateSection
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+    }
+
+    private func applyPingSettings() {
+        let url = model.xrayPingURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let concurrency = Int(model.xrayPingConcurrencyDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        model.onXraySetPingSettings?(url, concurrency)
     }
 
     @ViewBuilder private var selectedSection: some View {
@@ -204,6 +237,22 @@ struct XrayDetailsView: View {
                 if model.xrayActiveConfigID == target.id {
                     Label("Active Xray config", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 12)).foregroundStyle(.green)
+                }
+                HStack(spacing: 8) {
+                    if let result = model.xrayPingResults[target.id] {
+                        Text("Ping: \(XrayPingFormatting.label(for: result))")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    } else {
+                        Text("Ping: Not tested")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Ping") { model.onXrayPingConfig?(target.id) }
+                        .controlSize(.small)
+                        .disabled(model.xrayPingResults[target.id]?.state == .pending)
                 }
             }
             .padding(14)
@@ -346,6 +395,63 @@ struct XrayDetailsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)))
+    }
+
+    private var pingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Ping").font(.headline)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Ping type").font(.system(size: 12))
+                    Spacer(minLength: 0)
+                    Text(XrayPingType.viaProxyGET.title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Text("Mode").font(.system(size: 12))
+                    Spacer(minLength: 0)
+                    Text("\(XrayPingMode.keepalive.title) (2 GETs per server)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Test URL (via Proxy)").font(.system(size: 12))
+                    TextField("https://www.gstatic.com/generate_204", text: $model.xrayPingURLDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { applyPingSettings() }
+                }
+                HStack(spacing: 8) {
+                    Text("Servers pinged at once").font(.system(size: 12))
+                    Spacer(minLength: 0)
+                    TextField("10", text: $model.xrayPingConcurrencyDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 56)
+                        .onSubmit { applyPingSettings() }
+                    Text("(\(XrayPingSettings.minimumConcurrency)–\(XrayPingSettings.maximumConcurrency))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("Apply") { applyPingSettings() }
+                        .controlSize(.small)
+                    if model.xrayPresentation.isPinging {
+                        Button("Cancel ping") { model.onXrayCancelPing?() }
+                            .controlSize(.small)
+                    } else {
+                        Button("Ping all") { model.onXrayPingAll?() }
+                            .controlSize(.small)
+                            .disabled(model.xrayData.allProfiles.isEmpty && model.xrayData.allImportedConfigs.isEmpty)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text("Ping result shows Time in ms; failures show Failed or Timeout with a short reason. Each server is tested with two HTTP GET requests through its own Xray outbound; best time wins.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)))
+        }
     }
 
     private var autoUpdateSection: some View {
