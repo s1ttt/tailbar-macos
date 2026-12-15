@@ -76,6 +76,7 @@ final class DashboardModel: ObservableObject {
     var onXrayImportFile: (() -> Void)?
     var onXrayRemoveManualConfig: ((String) -> Void)?
     var onXraySetAutoConnect: ((Bool) -> Void)?
+    var onXraySetSendHWID: ((Bool) -> Void)?
     var onXrayRefreshStatus: (() -> Void)?
     var onXrayPingAll: (() -> Void)?
     var onXrayPingConfig: ((String) -> Void)?
@@ -451,6 +452,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onXrayImportFile: (() -> Void)? { didSet { model.onXrayImportFile = onXrayImportFile } }
     var onXrayRemoveManualConfig: ((String) -> Void)? { didSet { model.onXrayRemoveManualConfig = onXrayRemoveManualConfig } }
     var onXraySetAutoConnect: ((Bool) -> Void)? { didSet { model.onXraySetAutoConnect = onXraySetAutoConnect } }
+    var onXraySetSendHWID: ((Bool) -> Void)? { didSet { model.onXraySetSendHWID = onXraySetSendHWID } }
     var onXrayRefreshStatus: (() -> Void)? { didSet { model.onXrayRefreshStatus = onXrayRefreshStatus } }
     var onXrayPingAll: (() -> Void)? { didSet { model.onXrayPingAll = onXrayPingAll } }
     var onXrayPingConfig: ((String) -> Void)? { didSet { model.onXrayPingConfig = onXrayPingConfig } }

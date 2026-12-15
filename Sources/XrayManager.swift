@@ -23,6 +23,9 @@ enum XraySubscriptionFetchError: Error, Equatable, LocalizedError, CustomStringC
         case .notHTTP:
             return "Subscription URL did not return an HTTP response"
         case .httpStatus(let code):
+            if code == 404 {
+                return "Subscription server returned HTTP 404 (if the panel has an HWID limit, enable Send HWID in Settings and refresh)"
+            }
             return "Subscription server returned HTTP \(code)"
         case .emptyResponse:
             return "Subscription server returned an empty response"
@@ -52,8 +55,36 @@ final class XraySubscriptionClient {
         return true
     }
 
+    /// Recognizes a single-line subscription URL pasted into the generic
+    /// import box (instead of the dedicated Subscriptions field).
+    static func detectSubscriptionURL(in text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }),
+              isValidSubscriptionURL(trimmed) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// HWID and device metadata headers accepted by 3x-ui and compatible panels.
+    static func deviceHeaders(hwid: String, sendHWID: Bool) -> [String: String] {
+        guard sendHWID else { return [:] }
+        let trimmed = hwid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [:] }
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let osVersion = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        return [
+            "X-HWID": trimmed,
+            "X-Device-OS": "macOS",
+            "X-Ver-OS": osVersion,
+            "X-Device-Model": "Mac"
+        ]
+    }
+
     func fetch(urlString: String,
                timeout: TimeInterval = 20,
+               headers: [String: String] = [:],
                completion: @escaping (Result<XraySubscriptionFetchResult, XraySubscriptionFetchError>) -> Void) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidSubscriptionURL(trimmed), let url = URL(string: trimmed) else {
@@ -65,6 +96,9 @@ final class XraySubscriptionClient {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Tailbar/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
 
         session.dataTask(with: request) { data, response, error in
             if let error {
@@ -93,11 +127,11 @@ final class XraySubscriptionClient {
         }.resume()
     }
 
-    func fetchSync(urlString: String, timeout: TimeInterval = 20) throws -> XraySubscriptionFetchResult {
+    func fetchSync(urlString: String, timeout: TimeInterval = 20, headers: [String: String] = [:]) throws -> XraySubscriptionFetchResult {
         let semaphore = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var outcome: Result<XraySubscriptionFetchResult, XraySubscriptionFetchError>?
-        fetch(urlString: urlString, timeout: timeout) { result in
+        fetch(urlString: urlString, timeout: timeout, headers: headers) { result in
             lock.lock()
             outcome = result
             lock.unlock()
@@ -262,6 +296,14 @@ final class XrayManager {
         do {
             dataValue = try store.load()
             storeLoadError = nil
+            var needsSave = !FileManager.default.fileExists(atPath: store.fileURL.path)
+            if dataValue.hwid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                dataValue.hwid = UUID().uuidString.lowercased()
+                needsSave = true
+            }
+            if needsSave {
+                try? store.save(dataValue)
+            }
         } catch {
             dataValue = XrayStoreData()
             let message = xrayErrorMessage(error)
@@ -568,6 +610,11 @@ final class XrayManager {
         notifyUpdate()
     }
 
+    func setSendHWID(_ value: Bool) throws {
+        try commitData { $0.sendHWID = value }
+        notifyUpdate()
+    }
+
     func updatePingSettings(_ settings: XrayPingSettings) throws {
         let trimmedURL = settings.testURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard XrayPingSettings.isValidTestURL(trimmedURL) else {
@@ -760,7 +807,9 @@ final class XrayManager {
         }
 
         do {
-            let fetched = try subscriptionClient.fetchSync(urlString: url)
+            let requestData = data
+            let headers = XraySubscriptionClient.deviceHeaders(hwid: requestData.hwid, sendHWID: requestData.sendHWID)
+            let fetched = try subscriptionClient.fetchSync(urlString: url, headers: headers)
             let tags = existing.profiles.first?.tags ?? []
             let parsed = try XrayParser.parseSubscription(
                 data: fetched.data,
