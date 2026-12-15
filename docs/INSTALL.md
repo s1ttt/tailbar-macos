@@ -5,56 +5,95 @@ Homebrew CLI daemon, not a replacement for the official Tailscale GUI app.
 The pinned CLI and socket paths are `/opt/homebrew/opt/tailscale/bin/tailscale`
 and `/var/run/tailscaled.socket`.
 
+## Single embedded background helper
+
+Tailbar.app embeds **one** root helper, its launchd plist template and both
+tested shell workers:
+
+- `Contents/Library/HelperTools/TailbarHelper` — small supervisor executable.
+- `Contents/Resources/Helper/app.tailbar.helperd.plist` — template copied by
+  the installer to `/Library/LaunchDaemons/app.tailbar.helperd.plist`.
+- `Contents/Resources/Helper/tailscaled-wrapper.sh` — existing tested
+  tailscaled supervision/proxy logic.
+- `Contents/Resources/Helper/tailscale-watchdog.sh` — existing tested
+  route/DNS watchdog logic.
+
+The installers copy the helper binary and workers to a root-owned directory
+`/Library/PrivilegedHelperTools/app.tailbar.helper/` and register **one**
+LaunchDaemon, `app.tailbar.helperd`. `TailbarHelper` runs both shell scripts as
+child processes, keeps their logs at the existing paths
+(`/var/log/tailbar-tailscaled.log` and `/var/log/tailbar-route-watchdog.log`),
+restarts a child if it exits unexpectedly, and forwards `SIGTERM`/unload so the
+wrapper stops/disconnects tailscaled cleanly and the watchdog removes its
+routes, scoped default and exit-DNS override. macOS therefore shows **one
+Tailbar helper background item** in **System Settings → General → Login Items &
+Extensions → Allow in Background** instead of the old two `.sh` document icons.
+There is no `SMAppService`/Developer ID registration branch: the same single
+LaunchDaemon is used for every build. The app UI cannot install root helpers
+by itself; the installer asks for `sudo` once to install/update it. New install
+scripts never recreate the old two LaunchDaemons or `/usr/local/libexec/tailbar`
+scripts.
+
 ## Quick install from GitHub Releases
 
 The simplest way to install or upgrade on Apple Silicon macOS 15+:
 
 ```sh
-# App only (checks SHA-256 and codesign, installs to /Applications/Tailbar.app)
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
-
-# App + optional Happ/INCY bootstrap wrapper and route helper (uses sudo)
-curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
 ```
 
-You can also download `Tailbar-v0.8.0-macos-arm64.dmg` from
-[Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
-`Tailbar.app` into **Applications**.
+The script downloads `Tailbar.app`, verifies its SHA-256 and code signature,
+installs it in `/Applications`, removes/migrates legacy root LaunchDaemons,
+old `/usr/local/libexec/tailbar` scripts, and any previous helper (with `sudo`),
+then copies the embedded helper into
+`/Library/PrivilegedHelperTools/app.tailbar.helper/`, installs and starts the
+single `app.tailbar.helperd` LaunchDaemon, and launches Tailbar. The old
+`--with-services` flag is accepted for compatibility but is a deprecated no-op:
+the helper is embedded in the app and installed by this script.
 
 ## Install the ordinary setup (manual)
 
 1. Install [Homebrew](https://brew.sh/) and Xcode Command Line Tools if needed.
-2. Install and start the Homebrew daemon:
+2. Install the Homebrew `tailscale` formula (the installed helper starts and
+   supervises `tailscaled`; do not also start the old Homebrew service):
 
    ```sh
    brew install tailscale
-   sudo brew services start tailscale
-   /opt/homebrew/opt/tailscale/bin/tailscale --socket=/var/run/tailscaled.socket status
    ```
 
-   The final command may report that you are logged out; it should still be
-   able to contact the daemon. A separate official Tailscale GUI installation
-   can coexist on disk, but it is a **different client**. Avoid running both
-   VPN connections at once while diagnosing routes.
+   A separate official Tailscale GUI installation can coexist on disk, but it
+   is a **different client**. Avoid running both VPN connections at once while
+   diagnosing routes.
 
-3. Download `Tailbar-v0.8.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.sha256`)
+3. Download `Tailbar-v0.8.1-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.8.0-macos-arm64.zip.sha256
-   unzip Tailbar-v0.8.0-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.8.1-macos-arm64.zip.sha256
+   unzip Tailbar-v0.8.1-macos-arm64.zip
    ```
 
-4. Move `Tailbar.app` to `/Applications` in Finder, then open it.
-   The initial launch creates the menu bar icon. Open it again or choose
-   **Open Tailbar** to show the full window. Turn on Tailscale and
-   complete the sign-in flow in your browser.
+4. Run the one-line installer above, or from a source checkout run
+   `./install.sh`. Installing only the app bundle into `/Applications` is not
+   enough: the single root helper `app.tailbar.helperd` must be installed by
+   the installer (it asks for `sudo`). Open **Settings → Background helper** or
+   **Diagnostics** to inspect status:
+   - `Enabled` — `app.tailbar.helperd` is installed and running;
+   - `Installed, not running` — launchd reports the helper is not active;
+     reinstall or check Login Items & Extensions → Allow in Background;
+   - `Not installed` — run `install.sh` or `install-release.sh`;
+   - `Error` — shows the diagnostic message.
 
-This community binary has an ad-hoc code signature and is **not notarized**.
-If Gatekeeper blocks it, inspect the downloaded file and use [Apple's documented
-Open Anyway procedure](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
-Do not grant VPN or root permissions to an unexpected app.
+   Then open the full window (choose **Open Tailbar**) and complete the
+   Tailscale sign-in flow in your browser.
+
+This community binary is ad-hoc signed and **not notarized** unless built and
+released with a Developer ID identity. If Gatekeeper blocks it, inspect the
+downloaded file and use [Apple's documented Open Anyway procedure](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+Do not grant VPN or root permissions to an unexpected app. The helper installer
+copies only Tailbar's embedded helper and workers into a root-owned directory
+and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ## Build instead of using the download
 
@@ -65,98 +104,95 @@ codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```
 
-`install.sh` installs **only the interface**. It preserves the previous
-`/Applications/Tailbar.app` as a dated backup and restarts only the
-interface. It does not install or restart `tailscaled` or the route helper.
+`build.sh` compiles the app and `TailbarHelper`, embeds the two shell scripts
+and the `app.tailbar.helperd.plist` template under `Contents/Resources/Helper/`,
+and signs the helper before signing the app. By default it uses ad-hoc signing
+(`-`), which is sufficient for the LaunchDaemon helper. Optionally pass
+`CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh`
+to sign with a real identity for distribution.
+
+`install.sh` backs up the previous `/Applications/Tailbar.app`, installs the
+new bundle, removes any legacy LaunchDaemons/scripts, copies the embedded helper
+into `/Library/PrivilegedHelperTools/app.tailbar.helper/`, installs and starts
+the single `app.tailbar.helperd` LaunchDaemon (with `sudo`), then launches the
+app. It never installs the old two LaunchDaemons.
+
+### Legacy service migration
+
+`install.sh` and `install-release.sh` detect and remove these legacy items
+idempotently (with `sudo` only if at least one is present):
+
+- `/Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist`
+- `/Library/LaunchDaemons/app.tailbar.route-watchdog.plist`
+- `/Library/LaunchDaemons/homebrew.mxcl.tailscale.plist`
+- `/Library/LaunchDaemons/local.tailscale-watchdog.plist`
+- `/Library/LaunchDaemons/app.tailnetbridge.tailscaled-wrapper.plist`
+- `/Library/LaunchDaemons/app.tailnetbridge.route-watchdog.plist`
+- `/Library/LaunchDaemons/app.tailbar.helperd.plist` (the previous single helper)
+- `/Library/PrivilegedHelperTools/app.tailbar.helper/`
+- `/usr/local/libexec/tailbar/tailscaled-wrapper.sh` and
+  `/usr/local/libexec/tailbar/tailscale-watchdog.sh` (and the directory if it
+  becomes empty)
+
+Each existing plist is booted out with `launchctl bootout system` before being
+removed, and old scripts are deleted so launchd cannot reload them. The new
+single helper is then installed under `app.tailbar.helperd`.
+To remove legacy items manually if you do not use the installer, run the
+corresponding `sudo launchctl bootout system ...` and remove only the files
+listed above; do not delete unrelated custom launchd jobs.
 
 ### Upgrading from 0.5 (Tailnet Bridge / TailscaleMenuBar.app)
 
 Version 0.6.0 renamed the app to **Tailbar**. Quit the old app and move
-`/Applications/TailscaleMenuBar.app` to Trash (`install.sh` does this for
-you, keeping a dated backup). Because the app identifier changed too, turn on
-**Launch at login** again and re-check the settings once. If you installed the
-optional services from 0.5, remove them with the old names and install them
-again from the sections below:
+`/Applications/TailscaleMenuBar.app` to Trash (`install.sh` does this for you,
+keeping a dated backup). Because the app identifier changed too, turn on
+**Launch at login** again and re-check the settings once. The install scripts
+also remove any `app.tailnetbridge.*` legacy LaunchDaemons; older manual
+instructions used `/usr/local/libexec/tailnet-bridge`, which is safe to remove
+if it is no longer referenced by any launchd job you want to keep.
+
+## Managing and removing the helper
+
+Use **Settings → Background helper** (or **Diagnostics**) to see whether the
+single root LaunchDaemon `app.tailbar.helperd` is enabled, installed but not
+running, or not installed; it also has a button to open Login Items &
+Extensions.
+
+To remove the UI and helper, quit Tailbar, then remove the daemon and helper
+directory, and move `/Applications/Tailbar.app` to Trash:
 
 ```sh
-sudo launchctl bootout system /Library/LaunchDaemons/app.tailnetbridge.route-watchdog.plist
-sudo launchctl bootout system /Library/LaunchDaemons/app.tailnetbridge.tailscaled-wrapper.plist
-sudo rm -f /Library/LaunchDaemons/app.tailnetbridge.*.plist
-sudo rm -rf /usr/local/libexec/tailnet-bridge
+sudo launchctl bootout system/app.tailbar.helperd 2>/dev/null || true
+sudo rm -f /Library/LaunchDaemons/app.tailbar.helperd.plist
+sudo rm -rf /Library/PrivilegedHelperTools/app.tailbar.helper
 ```
 
-Run only the lines for services you actually installed; `bootout` on a
-service that does not exist just prints an error.
-
-## Optional bootstrap proxy service
-
-The ordinary Homebrew service does not automatically use the wrapper shipped
-here. If your network requires a local HTTP CONNECT bootstrap proxy, review
-[`tailscaled-wrapper.sh`](../tailscaled-wrapper.sh) and the
-[networking notes](NETWORKING.md) first. Then install it as a separate root
-LaunchDaemon. These commands **replace the ordinary Homebrew daemon service**;
-run them only when you can tolerate a VPN interruption:
+Stopping/removing the daemon sends `SIGTERM` to `TailbarHelper`, which forwards
+it to the wrapper/watchdog so `tailscaled` disconnects cleanly and the watchdog
+removes its routes, scoped default and exit DNS override. Verify state
+manually with:
 
 ```sh
-sudo brew services stop tailscale
-sudo install -d -m 755 /usr/local/libexec/tailbar
-sudo install -m 755 tailscaled-wrapper.sh /usr/local/libexec/tailbar/tailscaled-wrapper.sh
-sudo install -m 644 launchd/app.tailbar.tailscaled-wrapper.plist /Library/LaunchDaemons/
-sudo launchctl bootstrap system /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist
+launchctl print system/app.tailbar.helperd 2>/dev/null | head
+ls -l /Library/LaunchDaemons/app.tailbar.* 2>/dev/null || true
 ```
 
-The wrapper checks `127.0.0.1` ports `10808`, `10809`, and `10820` every five
-seconds. It restarts its child `tailscaled` when the selected listener changes,
-so a proxy switch can briefly drop the tailnet. A listening port does not
-prove proxy authentication or reachability. Check status before selecting an
-exit node:
+Tailbar installations create only `/Library/LaunchDaemons/app.tailbar.helperd.plist`
+and the root-owned helper directory
+`/Library/PrivilegedHelperTools/app.tailbar.helper/`; the old two shell
+LaunchDaemons and `/usr/local/libexec/tailbar` are never recreated.
 
-```sh
-/opt/homebrew/opt/tailscale/bin/tailscale --socket=/var/run/tailscaled.socket status
-```
-
-## Optional INCY TUN route helper
-
-This helper is **specific to INCY TUN with local interface address
-`198.18.0.2`**. Confirm that address and that INCY preserves an underlay route
-to its subscription server before installing it. The helper runs as root and
-may change IPv4 routes. It is not a general-purpose VPN merger or kill switch.
-
-```sh
-sudo install -d -m 755 /usr/local/libexec/tailbar
-sudo install -m 755 tailscale-watchdog.sh /usr/local/libexec/tailbar/tailscale-watchdog.sh
-sudo install -m 644 launchd/app.tailbar.route-watchdog.plist /Library/LaunchDaemons/
-sudo launchctl bootstrap system /Library/LaunchDaemons/app.tailbar.route-watchdog.plist
-```
-
-The helper adds `0.0.0.0/1` and `128.0.0.0/1` through the selected Tailscale
-exit node while its exact preconditions hold. After a wake it removes them and
-waits 20 s before adding them again. If Wi-Fi is up but the unscoped default
-route is missing, it restores the route from the Wi-Fi gateway. To update an
-installed copy, repeat the `install` command above and run
-`sudo launchctl kickstart -k system/app.tailbar.route-watchdog`. See [Networking](NETWORKING.md)
-for limitations and rollback behavior. These commands are examples for a new
-installation; do not overlay them on an existing customized launchd setup
-without inspecting it first.
+Logs remain at `/var/log/tailbar-tailscaled.log` and
+`/var/log/tailbar-route-watchdog.log`.
 
 ## Diagnose and roll back
 
 `bash diagnose-network.sh` is read-only, but its output can reveal device and
-IP details. Redact it before posting a bug report. `Quit` in the menu bar
-exits only the interface. To remove the UI, quit it and move
-`/Applications/Tailbar.app` to Trash.
-
-If you installed the optional services, stop them before removing their
-scripts. `bootout` sends a termination signal, allowing the route helper to
-remove the routes it owns:
+IP details. Redact it before posting a bug report. If you need to fall back to
+the ordinary Homebrew daemon after removing the Tailbar helper:
 
 ```sh
-sudo launchctl bootout system /Library/LaunchDaemons/app.tailbar.route-watchdog.plist
-sudo launchctl bootout system /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist
+sudo brew services start tailscale
 ```
 
-Move the two `app.tailbar.*.plist` files out of
-`/Library/LaunchDaemons` so they will not load at the next boot, then start
-the ordinary service again with `sudo brew services start tailscale`.
-Verify the route table and daemon status before assuming network access is
-restored. If you never installed the optional services, skip this step.
+Verify routes, DNS and daemon status before assuming network access is restored.

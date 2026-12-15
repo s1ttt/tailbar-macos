@@ -9,10 +9,18 @@ change, especially anything that changes routes, DNS, launchd services, or the
 On Apple Silicon macOS 15 or later:
 
 ```sh
+bash -n build.sh install.sh install-release.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
+plutil -lint Resources/Info.plist launchd/*.plist
 ./build.sh
 ./Tailbar.app/Contents/MacOS/Tailbar --self-test
 codesign --verify --deep --strict Tailbar.app
 ```
+
+`build.sh` ad-hoc signs by default; the single root helper is installed as the
+LaunchDaemon `app.tailbar.helperd` by the install scripts, so no Developer ID
+or notarization is required (set `CODESIGN_IDENTITY="Developer ID Application:
+..."` only if you want a custom distribution signature). Do not run the helper
+or install scripts against your live system while testing changes.
 
 Self-tests do not connect to a tailnet or modify VPN settings. Test network
 changes separately on a machine where temporary loss of connectivity is safe.
@@ -35,4 +43,6 @@ By contributing, you agree to license your contribution under BSD-3-Clause.
    docs/INSTALL.md.
 2. After that lands on `main`, run the **Release** workflow (Actions tab) with
    the version. It builds and self-tests on Apple Silicon, then publishes
-   `vX.Y.Z` with the ZIP, its `.sha256`, and the release notes.
+   `vX.Y.Z` with the DMG, ZIP, `.sha256`, `SHA256SUMS.txt`, and the release
+   notes. The embedded helper and daemon plist are inside `Tailbar.app`; there
+   is no separate services tarball.

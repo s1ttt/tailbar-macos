@@ -3,20 +3,28 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>app.tailbar.tailscaled-wrapper</string>
+    <string>app.tailbar.helperd</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/libexec/tailbar/tailscaled-wrapper.sh</string>
+        <string>/Library/PrivilegedHelperTools/app.tailbar.helper/TailbarHelper</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>app.tailbar.menubar</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
         <key>TAILBAR_FOLLOW_APP</key>
         <string>1</string>
+        <key>TAILBAR_HELPER_RESOURCES</key>
+        <string>/Library/PrivilegedHelperTools/app.tailbar.helper/Resources</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
     <key>StandardOutPath</key>
     <string>/var/log/tailbar-tailscaled.log</string>
     <key>StandardErrorPath</key>

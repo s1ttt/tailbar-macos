@@ -118,9 +118,9 @@ Diagnostics runs the full repair on demand, without those limits. The current
 verdict appears in Diagnostics and, when there is a problem, in the menu,
 where clicking it starts a repair.
 
-The app cannot change routes itself. With the INCY TUN route helper
-installed, a missing default route is also restored within about 3 s, as
-root, from the Wi-Fi gateway, before the app would restart Wi-Fi.
+The app cannot change routes itself. With the installed Tailbar helper running, a missing default route is also
+restored within about 3 s, as root, from the Wi-Fi gateway, before the app
+would restart Wi-Fi.
 
 ## Why the wrapper is separate
 
@@ -132,13 +132,27 @@ brief Happ/INCY reconnects on mobile networks do not trigger a restart storm.
 By default (`TAILBAR_FOLLOW_APP=1`), the wrapper also ties `tailscaled`'s
 lifetime to the `Tailbar` app: quitting Tailbar disconnects Tailscale and
 stops `tailscaled` so no background daemon lingers. Set `TAILBAR_FOLLOW_APP=0`
-for headless operation. The app's own port indicator does not configure a plain
-Homebrew service; install the wrapper only if your network requires it.
+for headless operation. The app's own port indicator does not configure a plain Homebrew service;
+install Tailbar with its single helper via `install.sh` or `install-release.sh`
+if your network requires routing/DNS supervision.
 
 These ports are treated as HTTP CONNECT listeners. A port scan cannot verify
 CONNECT, credentials, TLS, or the subscription server. Some networks still
-need INCY in TUN mode. The wrapper and route helper may be used separately:
-one handles daemon bootstrap, the other handles IPv4 route priority.
+need INCY in TUN mode.
+
+The wrapper and route/DNS watchdog are now two tested shell workers embedded
+inside Tailbar.app and started by one root supervisor executable,
+`TailbarHelper`. The installers copy the helper and workers into
+`/Library/PrivilegedHelperTools/app.tailbar.helper/` and install one LaunchDaemon
+`app.tailbar.helperd`, which gives macOS one background helper item instead of
+the old two shell-script document icons. The helper appends the workers' output
+to `/var/log/tailbar-tailscaled.log` and
+`/var/log/tailbar-route-watchdog.log`, restarts a child if it exits
+unexpectedly, and forwards `SIGTERM`/launchd unload so the wrapper stops
+`tailscaled` and the watchdog removes its `/1` routes, Happ redirects, scoped
+routes, endpoint routes and exit DNS override. This is the single uniform
+mechanism for every build; it does not use `SMAppService` or require a
+Developer ID signature.
 
 ## Read-only checks
 
