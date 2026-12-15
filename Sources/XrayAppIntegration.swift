@@ -41,6 +41,13 @@ extension AppDelegate {
         dashboard.model.xrayData = xrayManager.data
         dashboard.model.xrayPresentation = xrayManager.presentation
         dashboard.model.xraySubscriptionErrors = xrayManager.subscriptionErrors
+        dashboard.model.xrayPingResults = xrayManager.pingResults
+        let pingSettings = xrayManager.data.pingSettings
+        if dashboard.model.xrayPingSettingsSynced != pingSettings {
+            dashboard.model.xrayPingSettingsSynced = pingSettings
+            dashboard.model.xrayPingURLDraft = pingSettings.testURL
+            dashboard.model.xrayPingConcurrencyDraft = "\(pingSettings.concurrency)"
+        }
     }
 
     // MARK: Menu bar
@@ -78,6 +85,16 @@ extension AppDelegate {
         current.isEnabled = false
         current.toolTip = "Currently selected Xray profile"
         submenu.addItem(current)
+
+        if let selectedID = snapshot.selectedProfileID,
+           let pingResult = manager.pingResult(for: selectedID) {
+            let ping = NSMenuItem(title: "Ping: \(XrayPingFormatting.label(for: pingResult))",
+                                  action: nil,
+                                  keyEquivalent: "")
+            ping.isEnabled = false
+            ping.toolTip = "Latest ping result for the selected profile"
+            submenu.addItem(ping)
+        }
 
         submenu.addItem(.separator())
 
@@ -137,6 +154,12 @@ extension AppDelegate {
         controller.onXrayRemoveManualConfig = { [weak self] id in self?.xrayRemoveManualConfig(id: id) }
         controller.onXraySetAutoConnect = { [weak self] value in self?.xraySetAutoConnect(value) }
         controller.onXrayRefreshStatus = { [weak self] in self?.xrayTick() }
+        controller.onXrayPingAll = { [weak self] in self?.xrayPingAll() }
+        controller.onXrayPingConfig = { [weak self] id in self?.xrayPingConfig(id: id) }
+        controller.onXrayCancelPing = { [weak self] in self?.xrayCancelPing() }
+        controller.onXraySetPingSettings = { [weak self] url, concurrency in
+            self?.xraySetPingSettings(url: url, concurrency: concurrency)
+        }
     }
 
     // MARK: Actions
@@ -226,6 +249,40 @@ extension AppDelegate {
         performXrayWork {
             try manager.setAutoConnect(value)
             return value ? "Xray will start automatically at launch" : "Xray auto-start disabled"
+        }
+    }
+
+    func xrayPingAll() {
+        xrayManager.pingAllProfiles()
+        refreshPingDashboardFields()
+    }
+
+    func xrayPingConfig(id: String) {
+        xrayManager.pingProfiles(ids: [id])
+        refreshPingDashboardFields()
+    }
+
+    func xrayCancelPing() {
+        xrayManager.cancelPing()
+        refreshPingDashboardFields()
+    }
+
+    private func refreshPingDashboardFields() {
+        guard let dashboard else { return }
+        dashboard.model.xrayPingResults = xrayManager.pingResults
+        dashboard.model.xrayPresentation = xrayManager.presentation
+        dashboard.model.xrayActionError = nil
+        dashboard.model.xrayNotice = nil
+    }
+
+    func xraySetPingSettings(url: String, concurrency: Int) {
+        let manager = xrayManager
+        performXrayWork {
+            var settings = manager.data.pingSettings
+            settings.testURL = url
+            settings.concurrency = concurrency
+            try manager.updatePingSettings(settings)
+            return "Ping settings saved"
         }
     }
 
