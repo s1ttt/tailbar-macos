@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — single embedded root helper
+
+- Replaced the two separate root LaunchDaemons (`app.tailbar.tailscaled-wrapper`
+  and `app.tailbar.route-watchdog`, which appeared as two shell-script document
+  icons in Login Items & Extensions) with one embedded root helper
+  `TailbarHelper`, installed as a single LaunchDaemon `app.tailbar.helperd`.
+  The helper supervises the existing tested `tailscaled-wrapper.sh` and
+  `tailscale-watchdog.sh` as child processes from the app bundle, keeps both
+  existing log files, restarts children on unexpected exit, and forwards
+  `SIGTERM`/unload for clean tailscaled shutdown and route/DNS cleanup.
+- One uniform mechanism for every build: the installers copy the embedded
+  helper/workers to `/Library/PrivilegedHelperTools/app.tailbar.helper/` and
+  install/start `/Library/LaunchDaemons/app.tailbar.helperd.plist` (requiring
+  `sudo`). No `SMAppService`/Developer ID branch and no separate services
+  tarball.
+- App integration: **Settings → Background helper** and **Diagnostics** show
+  enabled / installed but not running / not installed / error, with a button to
+  open Login Items & Extensions.
+- `build.sh` embeds and signs the helper, scripts and LaunchDaemon plist
+  template; ad-hoc signing remains the default.
+- `install.sh` and `install-release.sh` idempotently boot out and remove legacy
+  `app.tailbar.*`, `homebrew.mxcl.tailscale`, `local.tailscale-watchdog`,
+  `app.tailnetbridge.*`, a previous `app.tailbar.helperd`, and old
+  `/usr/local/libexec/tailbar` scripts before installing the single new helper.
+  `install-release.sh --with-services` remains a deprecated compatibility
+  alias.
+
 ## 0.8.1 — pin INCY `198.18.0.0/16` subnet against Tailscale exit-node overlap
 
 - `tailscale-watchdog.sh` now keeps `198.18.0.0/16` pinned to INCY's active

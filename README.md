@@ -41,12 +41,17 @@ Built for Apple Silicon and macOS 15 or later.
   missing default route, a route into a dead tunnel, stale DNS, or a stuck
   exit node. **Reconnect Tailscale** and **Repair Network** are also in the
   menu.
-- Automatic connection without a local proxy when none is detected. With the
-  optional wrapper installed, `tailscaled` uses a detected HTTP CONNECT proxy
-  on `127.0.0.1:10808`, `:10809`, or `:10820` and falls back to no local proxy
-  when those listeners disappear.
-- An optional route helper for a specific **INCY TUN + Tailscale exit node**
-  setup. It is not installed by the app and is IPv4-only.
+- Automatic connection without a local proxy when none is detected. Tailbar's
+  single embedded background helper runs `tailscaled` with a detected HTTP
+  CONNECT proxy on `127.0.0.1:10808`, `:10809`, or `:10820` and falls back to no
+  local proxy when those listeners disappear.
+- The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
+  **INCY TUN + Tailscale exit node**, and **Happ TUN + exit node** setups. The
+  installer places this **one** embedded root helper as a single LaunchDaemon
+  (`app.tailbar.helperd`), which runs both supervised shell workers as child
+  processes. One helper background item appears in
+  **System Settings → General → Login Items & Extensions → Allow in Background**
+  instead of the old two `.sh` document icons. This helper path is IPv4-only.
 
 The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
@@ -62,45 +67,52 @@ Install `Tailbar.app` (and Homebrew `tailscale` if missing):
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
 ```
 
-If you use **INCY or Happ** and also want the optional bootstrap proxy wrapper
-and route helper installed/updated in one step (uses `sudo`):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
-```
+The installer embeds one helper inside `Tailbar.app` and installs it as the
+single root LaunchDaemon `app.tailbar.helperd` (root-owned copy in
+`/Library/PrivilegedHelperTools/app.tailbar.helper/`, requiring `sudo` during
+install/upgrade). Legacy two-script LaunchDaemons are removed automatically.
+There is no separate services download; `--with-services` is accepted as a
+deprecated compatibility alias.
 
 ### Manual DMG / ZIP install
 
-1. Install the Homebrew CLI/daemon: `brew install tailscale` and
-   `sudo brew services start tailscale` (skip `brew services` if you install
-   the optional wrapper instead).
-2. Download `Tailbar-v0.8.0-macos-arm64.dmg` (or the `.zip`) from
-   [Releases](https://github.com/s1ttt/tailbar-macos/releases) and drag
-   `Tailbar.app` into **Applications**.
-3. Open **Tailbar**. The first launch creates its menu bar icon; opening the
-   app again, or choosing **Open Tailbar**, shows the window. Turn on the
-   connection, complete Tailscale sign-in if prompted, and select an exit node
-   if desired.
+1. Install [Homebrew](https://brew.sh/) and `brew install tailscale`.
+2. Use the one-line installer above (recommended) so `Tailbar.app` and its
+   single root helper `app.tailbar.helperd` are installed together with `sudo`.
+   If you download the DMG/ZIP manually, drag `Tailbar.app` to **Applications**
+   and then run `install-release.sh` (or `./install.sh` from a source checkout)
+   so the helper LaunchDaemon is installed too. The app UI alone cannot modify
+   root routes or start root `tailscaled`.
+3. Open **Tailbar**; **Settings → Background helper** / **Diagnostics** shows
+   the helper state. Legacy two-script LaunchDaemons are removed by the
+   installer automatically. Turn on the connection, complete Tailscale sign-in
+   if prompted, and select an exit node if desired.
 
 Upgrading from **Tailnet Bridge 0.5** (`TailscaleMenuBar.app`)? Remove the old
 app and turn **Launch at login** on again; see
 [Upgrading from 0.5](docs/INSTALL.md#upgrading-from-05-tailnet-bridge--tailscalemenubarapp).
 
-The binary is **ad-hoc signed, not Apple-notarized**. macOS may
-require the [Open Anyway flow](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
-Check the published SHA-256 file before opening the download. See the
-[full installation guide](docs/INSTALL.md) for verification, source builds,
-service setup, and uninstall instructions.
+The community binary is **ad-hoc signed, not Apple-notarized** unless the
+release was built with a Developer ID identity. macOS may require the
+[Open Anyway flow](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+The single root helper is installed as a regular LaunchDaemon
+(`app.tailbar.helperd`) by the installer; it does not depend on
+`SMAppService`/Developer ID signing. Check the published SHA-256 file before
+opening the download. See the [full installation guide](docs/INSTALL.md) for
+verification, source builds, helper status, and uninstall instructions.
 
 ## How the pieces fit
 
 ```mermaid
 flowchart LR
     UI["Tailbar<br/>menu bar and window"] -->|local CLI + pinned socket| TS["Homebrew tailscaled"]
-    Client["INCY / Happ<br/>optional subscription client"] -->|local HTTP CONNECT listener| Wrapper["optional bootstrap wrapper"]
+    UI -->|Helper status| Helper["single root LaunchDaemon: app.tailbar.helperd"]
+    Helper -->|child: tailscaled-wrapper.sh| Wrapper["bootstrap supervisor"]
+    Helper -->|child: tailscale-watchdog.sh| Watchdog["route / DNS watchdog"]
     Wrapper -->|starts with HTTP_PROXY if available| TS
+    Client["INCY / Happ<br/>optional subscription client"] -->|local HTTP CONNECT listener| Wrapper
     TS -->|tailnet / exit node| Net["Your tailnet"]
-    Helper["optional INCY TUN route helper"] -->|IPv4 /1 routes when needed| Routes["macOS routing table"]
+    Watchdog -->|IPv4 /1 routes, scoped routes, DNS| Routes["macOS routing table"]
     TS --> Routes
     UI -.->|"sleep / repair: stop, then restore"| TS
     UI -.->|"repair: restart Wi-Fi"| WiFi["Wi-Fi"]
@@ -108,14 +120,19 @@ flowchart LR
 
 Tailbar reads status and runs Tailscale commands: the ones you choose, plus
 stopping Tailscale before sleep and restoring it afterwards. When network
-repair is on, it may also restart Wi-Fi. It never changes routes itself and
-needs no administrator rights. Closing the window keeps the interface in the
-menu bar. **Quit** disconnects Tailscale (`tailscale down`) and exits Tailbar;
-when using the optional bootstrap wrapper (`TAILBAR_FOLLOW_APP=1`, default),
-the wrapper also stops the background `tailscaled` process until Tailbar is
-opened again. The optional bootstrap wrapper and route helper are separate
-root-run services. Review their behavior in
-[Networking](docs/NETWORKING.md) before installing them.
+repair is on, it may also restart Wi-Fi. The UI never changes routes itself
+and needs no administrator rights. The embedded `TailbarHelper` is the only
+root background item: the installer copies it and both tested shell scripts
+from the app bundle into `/Library/PrivilegedHelperTools/app.tailbar.helper/`
+and starts the single `app.tailbar.helperd` LaunchDaemon. It appends their logs
+to `/var/log/tailbar-tailscaled.log` and
+`/var/log/tailbar-route-watchdog.log`, and stops them cleanly on
+`SIGTERM`/unload. See its state in **Settings → Background helper** or
+**Diagnostics** (enabled, installed but not running, not installed, or error). Closing the window keeps the interface in
+the menu bar. **Quit** disconnects Tailscale (`tailscale down`) and exits
+Tailbar; with `TAILBAR_FOLLOW_APP=1` (default in the installed helper plist), the
+wrapper also stops `tailscaled` until Tailbar is opened again. Review helper
+behavior in [Networking](docs/NETWORKING.md).
 
 ## Privacy and scope
 
@@ -144,9 +161,18 @@ or endorsed by any of them.
 ```sh
 ./build.sh
 ./Tailbar.app/Contents/MacOS/Tailbar --self-test
+codesign --verify --deep --strict Tailbar.app
 ```
 
-The build requires Xcode Command Line Tools on Apple Silicon macOS 15+.
-`./install.sh` rebuilds, backs up an existing app bundle, and installs only
-the interface in `/Applications`; it does not install the optional root
-services. See [Contributing](CONTRIBUTING.md) for privacy and test guidance.
+The build requires Xcode Command Line Tools on Apple Silicon macOS 15+. It
+compiles the app and `TailbarHelper`, embeds both tested shell scripts and the
+single LaunchDaemon plist under `Contents/Resources/Helper/`, and signs the
+helper and app. Ad-hoc signing (`CODESIGN_IDENTITY=-`) is the default and is
+sufficient; pass `CODESIGN_IDENTITY="Developer ID Application: ..."` if you
+want a custom signature for distribution.
+
+`./install.sh` rebuilds, backs up an existing app bundle, installs
+`Tailbar.app` in `/Applications`, removes legacy LaunchDaemons/scripts if
+present, and installs/starts the single root helper `app.tailbar.helperd` with
+`sudo`; it never installs the old two shell LaunchDaemons. See
+[Contributing](CONTRIBUTING.md) for privacy and test guidance.

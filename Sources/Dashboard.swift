@@ -36,6 +36,7 @@ final class DashboardModel: ObservableObject {
     @Published var autoRepair = true
     @Published var networkHealth = "Network not checked yet"
     @Published var daemonUpdate = DaemonUpdateState()
+    @Published var helper = HelperStatusPresentation()
     @Published var startingService = false
     var onConnect: (() -> Void)?
     var onExit: ((String) -> Void)?
@@ -50,8 +51,12 @@ final class DashboardModel: ObservableObject {
     var onRepairNetwork: (() -> Void)?
     var onCheckDaemonUpdate: (() -> Void)?
     var onUpgradeDaemon: (() -> Void)?
+    var onOpenLoginItems: (() -> Void)?
 
     var running: Bool { status?.backendState == "Running" && prefs?.LoggedOut != true }
+    var healthWarnings: [String] {
+        visibleHealthWarnings(status?.health, localProxyActive: transport.proxyPort != nil)
+    }
     var canConnect: Bool { !busy && ["Running", "Stopped", "NeedsLogin"].contains(status?.backendState ?? "") }
     var stateTitle: String {
         if busy { return "Updating…" }
@@ -175,9 +180,9 @@ private struct DashboardView: View {
             if !model.running {
                 Text("Showing saved devices").font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
             }
-            if model.running, let health = model.status?.health, !health.isEmpty {
+            if model.running, !model.healthWarnings.isEmpty {
                 Button { model.sheet = "Diagnostics" } label: {
-                    Label("\(health.count) connectivity warning(s)", systemImage: "exclamationmark.triangle")
+                    Label("\(model.healthWarnings.count) connectivity warning(s)", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 11)).foregroundStyle(.orange)
                 }.buttonStyle(.plain).padding(10)
             }
@@ -309,6 +314,9 @@ private struct DashboardView: View {
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Repair network now") { model.onRepairNetwork?() }.disabled(model.busy)
                 Divider()
+                Text("Background helper").font(.headline)
+                helperSection
+                Divider()
                 Text("Network preferences").font(.headline)
                 preference("Use Tailscale subnets", key: "accept-routes", value: model.prefs?.RouteAll == true)
                 preference("Use Tailscale DNS", key: "accept-dns", value: model.prefs?.CorpDNS == true)
@@ -327,9 +335,9 @@ private struct DashboardView: View {
                         }.disabled(model.busy || !model.daemonUpdate.canUpdate)
                     }
                 }
-                Text("Upgrades Homebrew tailscale via brew (automatically using INCY / Happ local proxy if open) and restarts tailscaled. With the Tailbar wrapper installed, the daemon restarts automatically without a password prompt.")
+                Text("Upgrades Homebrew tailscale via brew (automatically using INCY / Happ local proxy if open) and restarts tailscaled. With the embedded Tailbar helper, the daemon restarts automatically without a password prompt.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Closing this window keeps Tailbar in the menu bar. Quitting disconnects Tailscale and stops the background daemon when using the Tailbar wrapper.")
+                Text("Closing this window keeps Tailbar in the menu bar. Quitting disconnects Tailscale and stops the background daemon when the Tailbar helper is active.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Local proxy").font(.headline)
@@ -343,15 +351,28 @@ private struct DashboardView: View {
                 Text("IPv4 route").font(.headline)
                 Text(model.route).textSelection(.enabled)
                 Divider()
+                Text("Background helper").font(.headline)
+                helperSection
+                Divider()
                 Text("Tailscale health").font(.headline)
                 ScrollView {
-                    Text((model.status?.health ?? []).isEmpty ? "No reported warnings" : (model.status?.health ?? []).joined(separator: "\n\n"))
+                    Text(model.healthWarnings.isEmpty ? "No reported warnings" : model.healthWarnings.joined(separator: "\n\n"))
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }.frame(maxHeight: 160)
                 Text("A route lookup is not a connectivity or public-IP test.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+
+    @ViewBuilder private var helperSection: some View {
+        Text(model.helper.title).font(.callout).textSelection(.enabled)
+        Text(model.helper.detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let action = model.helper.action {
+            Button(helperActionTitle(action)) { model.onOpenLoginItems?() }
+        }
+        Text("One Tailbar helper LaunchDaemon (app.tailbar.helperd) replaces the old separate tailscaled-wrapper and route-watchdog LaunchDaemons.")
+            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func preference(_ title: String, key: String, value: Bool) -> some View {
@@ -375,6 +396,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onRepairNetwork: (() -> Void)? { didSet { model.onRepairNetwork = onRepairNetwork } }
     var onCheckDaemonUpdate: (() -> Void)? { didSet { model.onCheckDaemonUpdate = onCheckDaemonUpdate } }
     var onUpgradeDaemon: (() -> Void)? { didSet { model.onUpgradeDaemon = onUpgradeDaemon } }
+    var onOpenLoginItems: (() -> Void)? { didSet { model.onOpenLoginItems = onOpenLoginItems } }
     var onClose: (() -> Void)?
 
     init() {

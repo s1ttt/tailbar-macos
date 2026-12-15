@@ -51,6 +51,25 @@ func runInterfaceSelfTests() {
     let proxyOnly = ClientTransportStatus(proxyPort: 10808, checked: true)
     check(proxyOnly.modeLine.contains(":10808") && proxyOnly.runningClients.isEmpty, "background listener does not imply running GUI")
     check(proxyOnly.indicator == .proxyReady, "local listener gets green status dot")
+    check(proxyDisplayLabel(port: 10808, runningClients: ["Happ"]) == "Happ · 127.0.0.1:10808",
+          "proxy label on :10808 is Happ when only Happ is running")
+    check(proxyDisplayLabel(port: 10808, runningClients: ["INCY"]) == "INCY · 127.0.0.1:10808",
+          "proxy label on :10808 is INCY when only INCY is running")
+    check(proxyDisplayLabel(port: 10808, runningClients: ["INCY", "Happ"]) == "INCY / Happ · 127.0.0.1:10808",
+          "proxy label on :10808 is shared when both clients are running")
+    check(proxyDisplayLabel(port: 10808, runningClients: []) == "INCY / Happ · 127.0.0.1:10808",
+          "proxy label on :10808 is shared when neither client is detected")
+    check(proxyDisplayLabel(port: 10809, runningClients: []) == "Happ · 127.0.0.1:10809",
+          "proxy label on Happ-only ports names Happ")
+    check(proxyDisplayLabel(port: 10820, runningClients: ["INCY"]) == "Happ · 127.0.0.1:10820",
+          "proxy label on :10820 names Happ")
+    let screenTimeWarning = "macOS Screen Time seems to be blocking Tailscale. Try disabling Screen Time in System Settings > Screen Time > Content & Privacy > Access to Web Content."
+    check(visibleHealthWarnings([screenTimeWarning], localProxyActive: true).isEmpty,
+          "false Screen Time warning is hidden while a local proxy is active")
+    check(visibleHealthWarnings([screenTimeWarning], localProxyActive: false) == [screenTimeWarning],
+          "Screen Time warning is kept when no local proxy is configured")
+    check(visibleHealthWarnings([screenTimeWarning, "other warning"], localProxyActive: true) == ["other warning"],
+          "other Tailscale health warnings are preserved with local proxy")
     let dotCenter = TransportDotView.topLeftDotCenter(in: NSRect(x: 0, y: 0, width: 18, height: 18))
     check(abs(dotCenter.x - 3.6) < 0.001 && abs(dotCenter.y - 14.4) < 0.001, "transport dot aligns with the glyph's top-left dot")
     let incyIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun4: flags=8051<UP> mtu 1500\n\tinet 198.18.0.2 --> 198.18.0.1 netmask 0xffff0000\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.64.0.1 --> 100.64.0.1\n"
@@ -137,5 +156,20 @@ func runInterfaceSelfTests() {
     updateState.runningVersion = "1.106.4"
     check(!updateState.needsDaemonRestart && !updateState.canUpdate && updateState.menuUpdateTitle == nil,
           "clears update action once running daemon matches installed version")
+    let helperEnabled = helperPresentation(for: .enabled)
+    check(helperEnabled.title == "Enabled" && helperEnabled.action == .openLoginItems &&
+          helperEnabled.detail.contains("app.tailbar.helperd"),
+          "helper enabled state exposes Login Items action and names the single daemon")
+    let helperNotRunning = helperPresentation(for: .notRunning)
+    check(helperNotRunning.title.contains("not running") && helperNotRunning.action == .openLoginItems,
+          "helper not-running state points to Login Items & Extensions")
+    let helperMissing = helperPresentation(for: .notInstalled)
+    check(helperMissing.title == "Not installed" && helperMissing.action == nil &&
+          helperMissing.detail.contains("install.sh"), "helper not-installed state explains installer requirement")
+    let helperError = helperPresentation(for: .error("query failed"))
+    check(helperError.title == "Error" && helperError.detail.contains("query failed"),
+          "helper error state preserves the diagnostic message")
+    check(helperActionTitle(.openLoginItems) == "Open Login Items & Extensions",
+          "helper action button title is stable")
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }

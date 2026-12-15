@@ -73,6 +73,7 @@ extension AppDelegate {
             controller.model.autoRepair = autoRepairNetwork
             controller.onCheckDaemonUpdate = { [weak self] in self?.checkDaemonUpdate(refreshFormula: true) }
             controller.onUpgradeDaemon = { [weak self] in self?.upgradeDaemon(nil) }
+            controller.onOpenLoginItems = { [weak self] in self?.openLoginItemsSettings() }
             controller.onAccount = { [weak self] in
                 self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }
@@ -148,6 +149,7 @@ extension AppDelegate {
         dashboard?.model.transport = clientTransport
         dashboard?.model.networkHealth = networkHealth.line
         dashboard?.model.daemonUpdate = daemonUpdate
+        dashboard?.model.helper = helperStatus
         dashboard?.model.startingService = currentStatus == nil && Date().timeIntervalSince(launchDate) < 15
         dashboard?.update(status: currentStatus, prefs: currentPrefs,
                           busy: loginInProgress || commandInProgress || repairingNetwork || daemonUpdate.updating,

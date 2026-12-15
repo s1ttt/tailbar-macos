@@ -10,8 +10,11 @@
 #      route intact so tailscaled binds its underlay sockets via IP_BOUND_IF
 #      to en0/Ethernet without routing loops.
 #   2. INCY TUN (198.18.0.2): preserves INCY's underlay route to its server.
+#   3. Happ TUN (169.254.10.*): redirects Happ's covering public IPv4 prefixes
+#      onto Tailscale's utun while leaving Happ's default and LAN routes alone.
 #
-# Happ TUN (169.254.10.*) is left untouched so its routes are never clobbered.
+# With INCY TUN, Tailscale MagicDNS is also installed as a high-priority DNS
+# service override so INCY's Fake-IP DNS (198.18.0.1) does not win over it.
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 TS=/opt/homebrew/opt/tailscale/bin/tailscale
@@ -19,6 +22,16 @@ SOCKET=/var/run/tailscaled.socket
 owned_if=""
 owned_routes=""
 owned_exit_id=""
+owned_happ_routes=""
+owned_happ_if=""
+owned_happ_gw=""
+owned_host_routes=""
+owned_host_if=""
+owned_scoped_default_if=""
+scoped_default_failed_if=""
+last_host_sync=0
+exit_dns_key="State:/Network/Service/app.tailbar.exit-dns/DNS"
+exit_dns_installed=false
 saved_uplink_gw=""
 saved_uplink_if=""
 
@@ -97,7 +110,178 @@ exact_half_if() {
   case "$1" in 0.0.0.0/1) dest=0/1 ;; 128.0.0.0/1) dest=128.0/1 ;; *) return 1 ;; esac
   /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" '$1 == dest {print $4; exit}'
 }
+has_scoped_default() {
+  local iface="$1"
+  /usr/sbin/netstat -rn -f inet | awk -v iface="$iface" '$1 == "default" && $3 ~ /I/ && $4 == iface {found=1} END {exit !found}'
+}
+route_default_gw() {
+  /sbin/route -n get default 2>/dev/null | awk '/gateway:/ {print $2; exit}'
+}
+# In direct Wi-Fi/Ethernet mode tailscaled binds its underlay sockets to the
+# physical interface. Once 0/1 + 128/1 are routed into Tailscale's utun, those
+# bound sockets find the global /1 route (wrong interface) and fail with
+# "network is unreachable" unless the physical interface has its own scoped
+# default. Add one only while an exit node is active; ordinary apps (unbound
+# sockets) still follow 0/1 + 128/1 through Tailscale.
+install_scoped_default() {
+  local iface="$1" gw="$2"
+  [ -n "$iface" ] && [ -n "$gw" ] || return 0
+  if [ -n "$owned_scoped_default_if" ] || has_scoped_default "$iface"; then return 0; fi
+  if /sbin/route -n add -ifscope "$iface" default "$gw" >/dev/null 2>&1; then
+    owned_scoped_default_if="$iface"
+    scoped_default_failed_if=""
+    log "installed interface-scoped default via $gw ($iface) for tailscaled underlay"
+  elif [ "$scoped_default_failed_if" != "$iface" ]; then
+    scoped_default_failed_if="$iface"
+    log "failed to install interface-scoped default via $gw ($iface)"
+  fi
+}
+prefix_route_if() {
+  local dest
+  case "$1" in
+    1.0.0.0/8) dest=1 ;;
+    2.0.0.0/7) dest=2/7 ;;
+    4.0.0.0/6) dest=4/6 ;;
+    8.0.0.0/5) dest=8/5 ;;
+    16.0.0.0/4) dest=16/4 ;;
+    32.0.0.0/3) dest=32/3 ;;
+    64.0.0.0/2) dest=64/2 ;;
+    128.0.0.0/1) dest=128.0/1 ;;
+    *) return 1 ;;
+  esac
+  /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" -v full="$1" '$1 == dest || $1 == full {print $4; exit}'
+}
+scoped_host_route_if() {
+  local ip="$1"
+  /usr/sbin/netstat -rn -f inet | awk -v ip="$ip" '($1 == ip || $1 == ip "/32") && $3 ~ /I/ {print $4; exit}'
+}
+# Collect Tailscale's own IPv4 endpoints (DERP/STUN servers and peer endpoints)
+# from the current netmap. Their UDP sockets are bound to the default interface
+# (Happ's utun), and redirecting public prefixes to Tailscale's utun would make
+# every sendto fail with ENETUNREACH unless these hosts keep a scoped route via
+# Happ. Scoped routes (RTF_IFSCOPE) only affect sockets bound to Happ's utun;
+# ordinary application traffic still follows the redirected prefixes.
+collect_tailscale_endpoints() {
+  run_with_timeout 5 "$TS" --socket="$SOCKET" debug netmap 2>/dev/null | awk '
+    /"IPv4":/ {
+      line = $0
+      sub(/^.*"IPv4":[ \t]*"/, "", line)
+      sub(/".*$/, "", line)
+      if (line ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ &&
+          line !~ /^(0\.|127\.|169\.254\.)/) print line
+      next
+    }
+    /"Endpoints":/ {
+      if ($0 ~ /\[/ && $0 !~ /\]/) in_ep = 1
+      next
+    }
+    in_ep {
+      if ($0 ~ /\]/) { in_ep = 0; next }
+      if (match($0, /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+"/)) {
+        s = substr($0, RSTART + 1, RLENGTH - 2)
+        sub(/:[0-9]+$/, "", s)
+        if (s !~ /^(0\.|127\.|169\.254\.)/) print s
+      }
+    }
+  ' | sort -u
+}
+sync_tailscale_host_routes() {
+  local iface="$1" gw="$2"
+  local endpoints current desired old new_list ip added removed
+  endpoints="$(collect_tailscale_endpoints || true)"
+  [ -n "$endpoints" ] || return 0
+  current="$(/usr/sbin/netstat -rn -f inet | awk -v iface="$iface" '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/32)?$/ && $3 ~ /I/ && $4 == iface {sub(/\/32$/, "", $1); print $1}')"
+  current=" $(echo $current) "
+  desired=" $(echo $endpoints) "
+  new_list=""
+  added=0
+  for ip in $endpoints; do
+    case "$current" in
+      *" $ip "*) new_list="$new_list $ip" ;;
+      *)
+        if /sbin/route -n add -host -ifscope "$iface" "$ip" "$gw" >/dev/null 2>&1; then
+          new_list="$new_list $ip"
+          added=$((added + 1))
+        fi ;;
+    esac
+  done
+  removed=0
+  for ip in $owned_host_routes; do
+    case "$desired" in
+      *" $ip "*) ;;
+      *)
+        if [ "$(scoped_host_route_if "$ip" || true)" = "$iface" ]; then
+          /sbin/route -n delete -host -ifscope "$iface" "$ip" >/dev/null 2>&1 || true
+          removed=$((removed + 1))
+        fi ;;
+    esac
+  done
+  owned_host_routes="$new_list"
+  owned_host_if="$iface"
+  if [ "$added" -gt 0 ] || [ "$removed" -gt 0 ]; then
+    log "updated Tailscale endpoint routes via Happ $iface (+$added/-$removed)"
+  fi
+}
+install_exit_dns() {
+  if $exit_dns_installed; then return 0; fi
+  if /usr/sbin/scutil >/dev/null 2>&1 <<'EOF'
+d.init
+d.add ServerAddresses * 100.100.100.100
+d.add SupplementalMatchDomains * ""
+d.add SearchOrder # 50000
+set State:/Network/Service/app.tailbar.exit-dns/DNS
+EOF
+  then
+    exit_dns_installed=true
+    log "installed exit-node MagicDNS override (100.100.100.100)"
+  fi
+}
+remove_exit_dns() {
+  /usr/sbin/scutil >/dev/null 2>&1 <<'EOF'
+remove State:/Network/Service/app.tailbar.exit-dns/DNS
+EOF
+  if $exit_dns_installed; then
+    log "removed exit-node MagicDNS override"
+  fi
+  exit_dns_installed=false
+}
 cleanup() {
+  remove_exit_dns
+  for prefix in $owned_happ_routes; do
+    if [ -z "$owned_if" ] || [ "$(prefix_route_if "$prefix" || true)" != "$owned_if" ]; then
+      continue
+    fi
+    if [ -n "$owned_happ_if" ] && iface_has_ipv4 "$owned_happ_if"; then
+      gw="${owned_happ_gw:-169.254.10.1}"
+      if /sbin/route -n change -net "$prefix" "$gw" >/dev/null 2>&1; then
+        log "restored $prefix via Happ $gw ($owned_happ_if)"
+      else
+        /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+        if /sbin/route -n add -net "$prefix" "$gw" >/dev/null 2>&1; then
+          log "re-added $prefix via Happ $gw ($owned_happ_if)"
+        else
+          log "failed to restore $prefix via Happ $gw ($owned_happ_if)"
+        fi
+      fi
+    else
+      /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+      log "removed $prefix (Happ interface ${owned_happ_if:-unknown} is gone)"
+    fi
+  done
+  owned_happ_routes=""
+  owned_happ_if=""
+  owned_happ_gw=""
+  for ip in $owned_host_routes; do
+    if [ -n "$owned_host_if" ]; then
+      /sbin/route -n delete -host -ifscope "$owned_host_if" "$ip" >/dev/null 2>&1 || true
+    fi
+  done
+  if [ -n "$owned_host_routes" ]; then
+    log "removed Tailscale endpoint routes via Happ $owned_host_if"
+  fi
+  owned_host_routes=""
+  owned_host_if=""
+  last_host_sync=0
   for half in $owned_routes; do
     if [ "$(exact_half_if "$half")" = "$owned_if" ]; then
       /sbin/route -n delete -net "$half" -interface "$owned_if" >/dev/null 2>&1 || true
@@ -107,6 +291,12 @@ cleanup() {
   owned_routes=""
   owned_if=""
   owned_exit_id=""
+  if [ -n "$owned_scoped_default_if" ]; then
+    /sbin/route -n delete -ifscope "$owned_scoped_default_if" default >/dev/null 2>&1 || true
+    log "removed interface-scoped default via $owned_scoped_default_if"
+    owned_scoped_default_if=""
+  fi
+  scoped_default_failed_if=""
 }
 trap 'cleanup; exit 0' TERM INT HUP
 
@@ -145,19 +335,23 @@ EOF
     log "owned interface $owned_if is down; cleaning up split routes"
     cleanup
   fi
+  if [ -n "$owned_happ_if" ] && ! iface_has_ipv4 "$owned_happ_if"; then
+    log "owned Happ interface $owned_happ_if is down; cleaning up Happ redirects"
+    cleanup
+  fi
 
   # When tailscaled is not running (e.g. Tailbar was quit), stay completely out
   # of the way so Happ/INCY routes are never touched.
   if [ ! -S "$SOCKET" ]; then
-    if [ -n "$owned_routes" ]; then cleanup; fi
+    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; then cleanup; fi
     unreadable_ticks=0
     missing_default_ticks=0
     reinstall_streak=0
-    sleep 3
+    sleep 2
     continue
   fi
 
-  status=$(run_with_timeout 5 "$TS" --socket="$SOCKET" status --json 2>/dev/null || true)
+  status=$(run_with_timeout 2 "$TS" --socket="$SOCKET" status --json 2>/dev/null || true)
   state=$(printf '%s' "$status" | field BackendState || true)
   exit_id=$(printf '%s' "$status" | field ExitNodeStatus.ID || true)
   self_ip=$(printf '%s' "$status" | field Self.TailscaleIPs.0 || true)
@@ -166,11 +360,11 @@ EOF
     unreadable_ticks=$((unreadable_ticks + 1))
     # One unreadable tick can happen during a transient socket hiccup; two in a
     # row means tailscaled is gone or wedged — drop /1 routes to avoid blackhole.
-    if [ "$unreadable_ticks" -ge 2 ] && [ -n "$owned_routes" ]; then
-      log "tailscaled unreachable for $unreadable_ticks ticks; cleaning up split routes"
+    if [ "$unreadable_ticks" -ge 2 ] && { [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; }; then
+      log "tailscaled unreachable for $unreadable_ticks ticks; cleaning up split routes and exit DNS"
       cleanup
     fi
-    sleep 3
+    sleep 1
     continue
   fi
   unreadable_ticks=0
@@ -190,6 +384,7 @@ EOF
   incy_tun=false
   incy_if=""
   happ_tun=false
+  happ_if=""
   for iface in $(/sbin/ifconfig -l); do
     case "$iface" in utun*)
       if /sbin/ifconfig "$iface" 2>/dev/null | awk '$1=="inet" && $2=="198.18.0.2" {found=1} END {exit !found}'; then
@@ -197,6 +392,7 @@ EOF
         incy_if="$iface"
       elif /sbin/ifconfig "$iface" 2>/dev/null | awk '$1=="inet" && $2 ~ /^169\.254\.10\./ {found=1} END {exit !found}'; then
         happ_tun=true
+        happ_if="$iface"
       fi ;;
     esac
   done
@@ -259,8 +455,12 @@ EOF
 
   if [ "$now" -lt "$hold_until" ]; then
     :
-  elif [ "$state" = Running ] && [ -n "$exit_id" ] && [ -n "$ts_if" ] && { $incy_tun || $direct_uplink_ready; }; then
+  elif [ "$state" = Running ] && [ -n "$exit_id" ] && [ -n "$ts_if" ] && { $incy_tun || $happ_tun || $direct_uplink_ready; }; then
     if [ -n "$owned_if" ] && [ "$owned_if" != "$ts_if" ]; then
+      cleanup
+      reinstall_streak=0
+    fi
+    if [ -n "$owned_happ_if" ] && [ "$owned_happ_if" != "$happ_if" ]; then
       cleanup
       reinstall_streak=0
     fi
@@ -268,9 +468,13 @@ EOF
       reinstall_streak=0
     fi
     had_owned="$owned_routes"
+    had_happ_owned="$owned_happ_routes"
     owned_if="$ts_if"
     owned_exit_id="$exit_id"
     reinstalled=false
+    if $direct_uplink_ready; then
+      install_scoped_default "$default_if" "$(route_default_gw || true)"
+    fi
     for half in 0.0.0.0/1 128.0.0.0/1; do
       existing=$(exact_half_if "$half")
       # Never replace another program's more-specific routes.
@@ -280,17 +484,59 @@ EOF
           case " $owned_routes " in *" $half "*) ;; *) owned_routes="$owned_routes $half" ;; esac
           mode="direct:$default_if"
           if $incy_tun; then mode="incy:$incy_if"; fi
+          if $happ_tun; then mode="happ:$happ_if"; fi
           log "installed $half via $ts_if for exit node $exit_id ($mode)"
         fi
       fi
     done
-    # If another client or configd keeps deleting our /1 routes, back off
-    # instead of tight-looping route writes every 3 seconds.
+    # With Happ TUN active its 1/8..128/1 routes are more specific than /1
+    # and would keep public IPv4 traffic inside Happ. Redirect those routes
+    # (only while they still point to Happ's utun) onto Tailscale's utun.
+    if $happ_tun; then
+      for prefix in 1.0.0.0/8 2.0.0.0/7 4.0.0.0/6 8.0.0.0/5 16.0.0.0/4 32.0.0.0/3 64.0.0.0/2 128.0.0.0/1; do
+        cur_if="$(prefix_route_if "$prefix" || true)"
+        if [ "$cur_if" = "$happ_if" ]; then
+          changed=false
+          if /sbin/route -n change -net "$prefix" -interface "$ts_if" >/dev/null 2>&1; then
+            changed=true
+          else
+            /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
+            if /sbin/route -n add -net "$prefix" -interface "$ts_if" >/dev/null 2>&1; then
+              changed=true
+            fi
+          fi
+          if $changed; then
+            case " $had_happ_owned " in *" $prefix "*) reinstalled=true ;; esac
+            case " $owned_happ_routes " in *" $prefix "*) ;; *) owned_happ_routes="$owned_happ_routes $prefix" ;; esac
+            owned_happ_if="$happ_if"
+            owned_happ_gw="169.254.10.1"
+            log "redirected $prefix via $ts_if for exit node $exit_id (happ:$happ_if)"
+          fi
+        fi
+      done
+      # Keep tailscaled's own UDP sockets (which are bound to Happ's utun as
+      # the default interface) working after the public prefixes moved to
+      # Tailscale's utun. Only scoped host routes on Happ's utun are added, so
+      # regular app traffic still follows the redirected prefixes.
+      if [ "$owned_host_if" != "$happ_if" ] || [ "$last_host_sync" -eq 0 ] || [ $((now - last_host_sync)) -ge 10 ]; then
+        sync_tailscale_host_routes "$happ_if" "${owned_happ_gw:-169.254.10.1}"
+        last_host_sync=$now
+      fi
+    fi
+    # Keep Tailscale MagicDNS above INCY's Fake-IP resolver (198.18.0.1)
+    # while an exit node is active on INCY TUN.
+    if $incy_tun; then
+      install_exit_dns
+    elif $exit_dns_installed; then
+      remove_exit_dns
+    fi
+    # If another client or configd keeps deleting/rewriting our routes, back
+    # off instead of tight-looping route writes every 3 seconds.
     if $reinstalled; then
       reinstall_streak=$((reinstall_streak + 1))
       if [ "$reinstall_streak" -ge 3 ]; then
         hold_until=$((now + 20))
-        log "split routes deleted externally $reinstall_streak times; backing off 20 s"
+        log "split routes rewritten externally $reinstall_streak times; backing off 20 s"
       fi
     else
       reinstall_streak=0
@@ -307,5 +553,10 @@ EOF
     fi
   fi
 
-  sleep 3
+  if [ "$state" = "Running" ] || [ "$state" = "Starting" ] || \
+     [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ]; then
+    sleep 1
+  else
+    sleep 3
+  fi
 done

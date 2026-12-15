@@ -3,11 +3,12 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash -s -- --with-services
 #
 # Options:
-#   --with-services   Also install/update the optional root bootstrap proxy
-#                     wrapper and INCY/Happ route watchdog LaunchDaemons (uses sudo).
+#   --with-services   Deprecated compatibility flag. The single root helper is
+#                     embedded in Tailbar.app and installed by this script as
+#                     app.tailbar.helperd, so no separate services download is
+#                     needed. Legacy root LaunchDaemons are migrated away.
 #   --version X.Y.Z   Install a specific release version instead of the latest.
 #   --no-launch       Do not open Tailbar.app after installing.
 #   -h, --help        Show this help message.
@@ -26,11 +27,11 @@ while [ $# -gt 0 ]; do
       shift
       VERSION="${1:-}"
       VERSION="${VERSION#v}"
-      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.7.0)" >&2; exit 1; }
+      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.8.1)" >&2; exit 1; }
       ;;
     --no-launch) LAUNCH=false ;;
     -h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -40,6 +41,86 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+HELPER_LABEL="app.tailbar.helperd"
+HELPER_DIR="/Library/PrivilegedHelperTools/app.tailbar.helper"
+HELPER_PLIST="/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+
+LEGACY_LAUNCHD_LABELS=(
+  app.tailbar.tailscaled-wrapper
+  app.tailbar.route-watchdog
+  homebrew.mxcl.tailscale
+  local.tailscale-watchdog
+  app.tailnetbridge.tailscaled-wrapper
+  app.tailnetbridge.route-watchdog
+  app.tailbar.helperd
+)
+
+legacy_services_present() {
+  local label plist
+  for label in "${LEGACY_LAUNCHD_LABELS[@]}"; do
+    plist="/Library/LaunchDaemons/$label.plist"
+    if [ -e "$plist" ] || [ -L "$plist" ]; then
+      return 0
+    fi
+  done
+  if [ -e /usr/local/libexec/tailbar/tailscaled-wrapper.sh ] || \
+     [ -e /usr/local/libexec/tailbar/tailscale-watchdog.sh ] || \
+     [ -e "$HELPER_DIR" ]; then
+    return 0
+  fi
+  return 1
+}
+
+migrate_legacy_services() {
+  local label plist
+  if ! legacy_services_present; then
+    return 0
+  fi
+  echo "Legacy Tailbar/Homebrew LaunchDaemons found; removing them before installing the single Tailbar helper (sudo required)..."
+  sudo -v
+  for label in "${LEGACY_LAUNCHD_LABELS[@]}"; do
+    plist="/Library/LaunchDaemons/$label.plist"
+    sudo launchctl bootout system "$plist" 2>/dev/null || \
+      sudo launchctl bootout "system/$label" 2>/dev/null || true
+    if [ -e "$plist" ] || [ -L "$plist" ]; then
+      sudo rm -f "$plist"
+      echo "Removed legacy LaunchDaemon $label"
+    fi
+  done
+  sudo rm -f \
+    /usr/local/libexec/tailbar/tailscaled-wrapper.sh \
+    /usr/local/libexec/tailbar/tailscale-watchdog.sh
+  sudo rmdir /usr/local/libexec/tailbar 2>/dev/null || true
+  sudo rm -rf "$HELPER_DIR"
+}
+
+install_helper() {
+  local helper="/Applications/Tailbar.app/Contents/Library/HelperTools/TailbarHelper"
+  local res="/Applications/Tailbar.app/Contents/Resources/Helper"
+  if [ ! -x "$helper" ] || [ ! -f "$res/app.tailbar.helperd.plist" ]; then
+    echo "Error: embedded helper files are missing from /Applications/Tailbar.app." >&2
+    return 1
+  fi
+  echo "Installing Tailbar's single root helper LaunchDaemon ($HELPER_LABEL, sudo required)..."
+  sudo -v
+  sudo install -d -m 755 -o root -g wheel "$HELPER_DIR" "$HELPER_DIR/Resources"
+  sudo install -m 755 -o root -g wheel "$helper" "$HELPER_DIR/TailbarHelper"
+  sudo install -m 755 -o root -g wheel "$res/tailscaled-wrapper.sh" "$HELPER_DIR/Resources/tailscaled-wrapper.sh"
+  sudo install -m 755 -o root -g wheel "$res/tailscale-watchdog.sh" "$HELPER_DIR/Resources/tailscale-watchdog.sh"
+  sudo install -m 644 -o root -g wheel "$res/app.tailbar.helperd.plist" "$HELPER_PLIST"
+  sudo chown root:wheel "$HELPER_PLIST"
+  sudo launchctl bootout system/"$HELPER_LABEL" 2>/dev/null || true
+  sudo launchctl enable system/"$HELPER_LABEL" 2>/dev/null || true
+  sudo launchctl bootstrap system "$HELPER_PLIST" 2>/dev/null || true
+  sudo launchctl kickstart -k system/"$HELPER_LABEL" 2>/dev/null || true
+  if sudo launchctl print system/"$HELPER_LABEL" >/dev/null 2>&1; then
+    echo "Installed and started single Tailbar helper ($HELPER_LABEL)."
+    return 0
+  fi
+  echo "Error: failed to start Tailbar helper ($HELPER_LABEL)." >&2
+  return 1
+}
 
 if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
   echo "Error: Tailbar requires macOS on Apple Silicon (arm64)." >&2
@@ -85,10 +166,18 @@ echo "Extracting Tailbar.app..."
 ditto -x -k "$TMP_DIR/$ZIP_NAME" "$TMP_DIR/extracted"
 APP_SRC="$TMP_DIR/extracted/Tailbar.app"
 test -d "$APP_SRC"
+test -x "$APP_SRC/Contents/Library/HelperTools/TailbarHelper"
+test -x "$APP_SRC/Contents/Resources/Helper/tailscaled-wrapper.sh"
+test -x "$APP_SRC/Contents/Resources/Helper/tailscale-watchdog.sh"
+test -f "$APP_SRC/Contents/Resources/Helper/app.tailbar.helperd.plist"
 codesign --verify --deep --strict "$APP_SRC"
 
 # Remove quarantine on user-initiated CLI install so Gatekeeper does not block launch.
 xattr -dr com.apple.quarantine "$APP_SRC" 2>/dev/null || true
+
+# Migrate legacy root services before replacing the running app. If sudo is
+# cancelled, the previous installation remains intact.
+migrate_legacy_services
 
 install_stamp="$(date +%Y%m%d-%H%M%S)"
 staged_app="/Applications/Tailbar.app.staged-$install_stamp"
@@ -109,56 +198,16 @@ mv "$staged_app" "/Applications/Tailbar.app"
 echo "Installed /Applications/Tailbar.app (v${VERSION})."
 
 if $WITH_SERVICES; then
-  SVC_NAME="Tailbar-v${VERSION}-services.tar.gz"
-  SUMS_NAME="SHA256SUMS.txt"
-  echo "Downloading optional wrapper and route-watchdog services..."
-  curl -fsSL --retry 3 -o "$TMP_DIR/$SVC_NAME" "${BASE_URL}/${SVC_NAME}"
-  curl -fsSL --retry 3 -o "$TMP_DIR/$SUMS_NAME" "${BASE_URL}/${SUMS_NAME}"
-  (cd "$TMP_DIR" && grep " ${SVC_NAME}\$" "$SUMS_NAME" | shasum -a 256 -c -)
-
-  mkdir -p "$TMP_DIR/services"
-  tar -xzf "$TMP_DIR/$SVC_NAME" -C "$TMP_DIR/services"
-
-  echo "Installing root LaunchDaemons (sudo required)..."
-  sudo -v
-  # Stop ordinary Homebrew tailscale service and any legacy Tailbar/Tailnet Bridge daemons.
-  sudo brew services stop tailscale 2>/dev/null || true
-  for legacy in \
-    /Library/LaunchDaemons/homebrew.mxcl.tailscale.plist \
-    /Library/LaunchDaemons/local.tailscale-watchdog.plist \
-    /Library/LaunchDaemons/app.tailnetbridge.tailscaled-wrapper.plist \
-    /Library/LaunchDaemons/app.tailnetbridge.route-watchdog.plist \
-    /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist \
-    /Library/LaunchDaemons/app.tailbar.route-watchdog.plist; do
-    if [ -e "$legacy" ]; then
-      sudo launchctl bootout system "$legacy" 2>/dev/null || true
-    fi
-  done
-  sudo rm -f \
-    /Library/LaunchDaemons/local.tailscale-watchdog.plist \
-    /Library/LaunchDaemons/app.tailnetbridge.tailscaled-wrapper.plist \
-    /Library/LaunchDaemons/app.tailnetbridge.route-watchdog.plist
-
-  sudo install -d -m 755 /usr/local/libexec/tailbar
-  sudo install -m 755 "$TMP_DIR/services/tailscaled-wrapper.sh" /usr/local/libexec/tailbar/tailscaled-wrapper.sh
-  sudo install -m 755 "$TMP_DIR/services/tailscale-watchdog.sh" /usr/local/libexec/tailbar/tailscale-watchdog.sh
-  sudo install -m 644 "$TMP_DIR/services/launchd/app.tailbar.tailscaled-wrapper.plist" /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist
-  sudo install -m 644 "$TMP_DIR/services/launchd/app.tailbar.route-watchdog.plist" /Library/LaunchDaemons/app.tailbar.route-watchdog.plist
-  sudo launchctl bootstrap system /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist
-  sudo launchctl bootstrap system /Library/LaunchDaemons/app.tailbar.route-watchdog.plist
-  echo "Installed and started app.tailbar.tailscaled-wrapper and app.tailbar.route-watchdog."
-else
-  if [ ! -S /var/run/tailscaled.socket ] && \
-     [ ! -e /Library/LaunchDaemons/app.tailbar.tailscaled-wrapper.plist ] && \
-     [ ! -e /Library/LaunchDaemons/homebrew.mxcl.tailscale.plist ]; then
-    echo ""
-    echo "Next step: start the Homebrew tailscaled daemon:"
-    echo "  Ordinary network:   sudo brew services start tailscale"
-    echo "  With INCY / Happ:   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install-release.sh | bash -s -- --with-services"
-  fi
+  echo "Note: --with-services is deprecated. Tailbar's single embedded helper is installed as app.tailbar.helperd."
 fi
+
+# The new app embeds one helper. Install it as the single root LaunchDaemon;
+# the old two shell LaunchDaemons are never installed and were removed above.
+install_helper
 
 if $LAUNCH; then
   open "/Applications/Tailbar.app"
   echo "Launched Tailbar."
+else
+  echo "Open /Applications/Tailbar.app to finish."
 fi
