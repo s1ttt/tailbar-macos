@@ -13,6 +13,7 @@ SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/Contents/MacOS" \
   "$BUILD_DIR/Contents/Resources/Helper" \
+  "$BUILD_DIR/Contents/Resources/Licenses" \
   "$BUILD_DIR/Contents/Library/HelperTools"
 
 echo "Compiling..."
@@ -26,22 +27,31 @@ swiftc -O -target arm64-apple-macosx15.0 \
   -framework AppKit -o "$BUILD_DIR/Contents/MacOS/$APP_NAME" Sources/*.swift
 swiftc -O -target arm64-apple-macosx15.0 \
   -Xcc "-fmodules-cache-path=$SWIFT_MODULE_CACHE" \
-  -framework Foundation -o "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper" Sources/Helper/main.swift
+  -framework Foundation -o "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper" \
+  Sources/XrayHelperProtocol.swift Sources/Helper/*.swift
 
 cp Resources/Info.plist "$BUILD_DIR/Contents/Info.plist"
 cp Resources/AppIcon.icns "$BUILD_DIR/Contents/Resources/AppIcon.icns"
 cp LICENSE THIRD_PARTY_NOTICES.md "$BUILD_DIR/Contents/Resources/"
+cp Resources/Licenses/Xray-LICENSE "$BUILD_DIR/Contents/Resources/Licenses/Xray-LICENSE"
 install -m 755 tailscaled-wrapper.sh "$BUILD_DIR/Contents/Resources/Helper/tailscaled-wrapper.sh"
 install -m 755 tailscale-watchdog.sh "$BUILD_DIR/Contents/Resources/Helper/tailscale-watchdog.sh"
 # The install scripts copy this single LaunchDaemon plist to
 # /Library/LaunchDaemons/app.tailbar.helperd.plist.
 install -m 644 launchd/app.tailbar.helperd.plist "$BUILD_DIR/Contents/Resources/Helper/app.tailbar.helperd.plist"
 
+# Fetch (or reuse cached) pinned Xray-core binary. Only `xray` is embedded;
+# geoip.dat/geosite.dat are intentionally not bundled.
+XRAY_SOURCE="$(scripts/fetch-xray.sh)"
+install -m 755 "$XRAY_SOURCE" "$BUILD_DIR/Contents/Library/HelperTools/xray"
+
 echo "Signing with identity: $SIGN_IDENTITY"
 if [ "$SIGN_IDENTITY" = "-" ]; then
+  codesign --force --sign - --identifier app.tailbar.xray "$BUILD_DIR/Contents/Library/HelperTools/xray"
   codesign --force --sign - --identifier app.tailbar.helper "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper"
   codesign --force --sign - "$BUILD_DIR"
 else
+  codesign --force --options runtime --timestamp --identifier app.tailbar.xray --sign "$SIGN_IDENTITY" "$BUILD_DIR/Contents/Library/HelperTools/xray"
   codesign --force --options runtime --timestamp --identifier app.tailbar.helper --sign "$SIGN_IDENTITY" "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$BUILD_DIR"
 fi
