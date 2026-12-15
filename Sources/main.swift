@@ -1144,6 +1144,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 let app = NSApplication.shared
 if CommandLine.arguments.contains("--self-test") {
     runInterfaceSelfTests()
+    if selfTestFailureCount > 0 {
+        print("\(selfTestFailureCount) self-test(s) failed")
+        exit(1)
+    }
     exit(0)
 }
 let delegate = AppDelegate()
