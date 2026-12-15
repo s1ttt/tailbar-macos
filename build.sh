@@ -40,10 +40,13 @@ install -m 755 tailscale-watchdog.sh "$BUILD_DIR/Contents/Resources/Helper/tails
 # /Library/LaunchDaemons/app.tailbar.helperd.plist.
 install -m 644 launchd/app.tailbar.helperd.plist "$BUILD_DIR/Contents/Resources/Helper/app.tailbar.helperd.plist"
 
-# Fetch (or reuse cached) pinned Xray-core binary. Only `xray` is embedded;
-# geoip.dat/geosite.dat are intentionally not bundled.
+# Fetch (or reuse cached) pinned Xray-core binary and geodata. Xray resolves
+# geoip.dat/geosite.dat relative to its executable, so keep all three together.
 XRAY_SOURCE="$(scripts/fetch-xray.sh)"
+XRAY_ASSET_DIR="$(dirname "$XRAY_SOURCE")"
 install -m 755 "$XRAY_SOURCE" "$BUILD_DIR/Contents/Library/HelperTools/xray"
+install -m 644 "$XRAY_ASSET_DIR/geoip.dat" "$BUILD_DIR/Contents/Library/HelperTools/geoip.dat"
+install -m 644 "$XRAY_ASSET_DIR/geosite.dat" "$BUILD_DIR/Contents/Library/HelperTools/geosite.dat"
 
 echo "Signing with identity: $SIGN_IDENTITY"
 if [ "$SIGN_IDENTITY" = "-" ]; then

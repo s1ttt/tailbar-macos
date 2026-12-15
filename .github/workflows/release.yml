@@ -49,6 +49,8 @@ jobs:
           ./build.sh
           test -x Tailbar.app/Contents/Library/HelperTools/TailbarHelper
           test -x Tailbar.app/Contents/Library/HelperTools/xray
+          test -f Tailbar.app/Contents/Library/HelperTools/geoip.dat
+          test -f Tailbar.app/Contents/Library/HelperTools/geosite.dat
           test -f Tailbar.app/Contents/Resources/Licenses/Xray-LICENSE
           test -x Tailbar.app/Contents/Resources/Helper/tailscaled-wrapper.sh
           test -x Tailbar.app/Contents/Resources/Helper/tailscale-watchdog.sh

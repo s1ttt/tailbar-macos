@@ -11,12 +11,14 @@ is also not part of this layer.
 
 - `scripts/fetch-xray.sh` downloads the official
   `Xray-macos-arm64-v8a.zip` from the Xray-core `v26.11.9` GitHub release,
-  verifies the pinned SHA-256 of the archive and of the extracted binary, and
-  extracts only the `xray` executable into `.build/xray/xray` (untracked).
-  `geoip.dat` and `geosite.dat` are not extracted.
+  verifies the pinned SHA-256 of the archive and of the extracted files, and
+  extracts `xray`, `geoip.dat` and `geosite.dat` into `.build/xray/`
+  (untracked).
 - `build.sh` copies the verified `xray` into
   `Tailbar.app/Contents/Library/HelperTools/xray` (sibling of `TailbarHelper`)
-  and signs it with the same identity as the helper and app.
+  together with `geoip.dat` and `geosite.dat` (Xray resolves geodata relative
+  to its executable), and signs `xray` with the same identity as the helper
+  and app.
 - The license is bundled as
   `Tailbar.app/Contents/Resources/Licenses/Xray-LICENSE`; see
   `THIRD_PARTY_NOTICES.md` for the source tag and MPL-2.0 notice.
@@ -117,5 +119,5 @@ sets none of these; paths are fixed as documented above.
   (firewall/routes) until Xray recovers or the user picks another config.
 - Ordering with Tailscale/tailscaled start, sleep/wake and network repair, plus
   integrating the client with UI controls.
-- Optional geoip/geosite provisioning and updates if a future config needs
-  them; they remain unbundled here.
+- GeoIP/Geosite datasets are pinned and installed next to `xray`; periodic
+  geodata updates remain a future task.
