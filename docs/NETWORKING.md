@@ -142,7 +142,8 @@ need INCY in TUN mode.
 
 The wrapper and route/DNS watchdog are now two tested shell workers embedded
 inside Tailbar.app and started by one root supervisor executable,
-`TailbarHelper`. The installers copy the helper and workers into
+`TailbarHelper`. The installers copy the helper, workers and embedded `xray`
+binary (Xray-core v26.11.9, MPL-2.0) into
 `/Library/PrivilegedHelperTools/app.tailbar.helper/` and install one LaunchDaemon
 `app.tailbar.helperd`, which gives macOS one background helper item instead of
 the old two shell-script document icons. The helper appends the workers' output
@@ -153,6 +154,11 @@ unexpectedly, and forwards `SIGTERM`/launchd unload so the wrapper stops
 routes, endpoint routes and exit DNS override. This is the single uniform
 mechanism for every build; it does not use `SMAppService` or require a
 Developer ID signature.
+
+The helper also exposes a narrow root-owned Unix socket at
+`/var/run/tailbar-helper.sock` for JSON-lines `start`/`stop`/`status` control
+of Xray; see [XRAY.md](XRAY.md). TUN/route/DNS/fail-closed enforcement for the
+Xray→Tailscale layering is not yet implemented.
 
 ## Read-only checks
 

@@ -24,9 +24,10 @@ private func timestamp() -> String {
     return String(cString: buffer)
 }
 
-private final class AppendLog {
+final class AppendLog {
     let path: String
     private let handle: FileHandle?
+    private let lock = NSLock()
 
     init?(path: String) {
         self.path = path
@@ -38,6 +39,8 @@ private final class AppendLog {
     func write(_ message: String) {
         let line = "\(timestamp()) [tailbar-helper] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         try? handle?.write(contentsOf: data)
     }
 
@@ -128,6 +131,8 @@ private final class HelperController {
     let children: [ManagedChild]
     let logs: [AppendLog]
     var stopping = false
+    var xraySupervisor: XraySupervisor?
+    var socketServer: HelperSocketServer?
 
     init(children: [ManagedChild], logs: [AppendLog]) {
         self.children = children
@@ -150,12 +155,16 @@ private final class HelperController {
                 child.launch()
             }
         }
+        xraySupervisor?.tick()
     }
 
     func requestShutdown(signalNumber: Int32) {
         guard !stopping else { return }
         stopping = true
         logEverything("received signal \(signalNumber); stopping supervised helpers")
+
+        socketServer?.stop()
+        xraySupervisor?.shutdown()
 
         for child in children { child.terminate() }
 
@@ -233,6 +242,45 @@ private let watchdogLog: AppendLog = {
     return log
 }()
 
+private let xrayLogPath: String = {
+    if let override = ProcessInfo.processInfo.environment["TAILBAR_XRAY_LOG"], !override.isEmpty {
+        return override
+    }
+    return XrayHelperConstants.logPath
+}()
+
+private let xrayLog: AppendLog = {
+    guard let log = AppendLog(path: xrayLogPath) else {
+        wrapperLog.write("failed to open \(xrayLogPath)")
+        FileHandle.standardError.write(Data("\(timestamp()) [tailbar-helper] failed to open \(xrayLogPath)\n".utf8))
+        exit(1)
+    }
+    return log
+}()
+
+private func xrayBinaryPath() -> String {
+    if let override = ProcessInfo.processInfo.environment["TAILBAR_XRAY_BIN"], !override.isEmpty {
+        return override
+    }
+    let executable = (Bundle.main.executableURL
+        ?? URL(fileURLWithPath: CommandLine.arguments[0])).standardizedFileURL
+    return executable.deletingLastPathComponent().appendingPathComponent("xray").path
+}
+
+private func xrayConfigDirectoryPath() -> String {
+    if let override = ProcessInfo.processInfo.environment["TAILBAR_XRAY_CONFIG_DIR"], !override.isEmpty {
+        return override
+    }
+    return XrayHelperConstants.configDirectoryPath
+}
+
+private func helperSocketPath() -> String {
+    if let override = ProcessInfo.processInfo.environment["TAILBAR_HELPER_SOCKET"], !override.isEmpty {
+        return override
+    }
+    return XrayHelperConstants.socketPath
+}
+
 private let helperResources: URL = {
     guard let resources = resourceDirectory() else {
         let message = "cannot locate embedded helper scripts (Contents/Resources/Helper)"
@@ -246,13 +294,36 @@ private let helperResources: URL = {
 private let wrapperURL = helperResources.appendingPathComponent("tailscaled-wrapper.sh")
 private let watchdogURL = helperResources.appendingPathComponent("tailscale-watchdog.sh")
 
-private let children = [
-    ManagedChild(name: "tailscaled-wrapper", scriptURL: wrapperURL, log: wrapperLog),
-    ManagedChild(name: "route-watchdog", scriptURL: watchdogURL, log: watchdogLog),
-]
-private let controller = HelperController(children: children, logs: [wrapperLog, watchdogLog])
+private let children: [ManagedChild] = {
+    if ProcessInfo.processInfo.environment["TAILBAR_HELPER_SKIP_WORKERS"] == "1" {
+        return []
+    }
+    return [
+        ManagedChild(name: "tailscaled-wrapper", scriptURL: wrapperURL, log: wrapperLog),
+        ManagedChild(name: "route-watchdog", scriptURL: watchdogURL, log: watchdogLog),
+    ]
+}()
+private let controller = HelperController(children: children, logs: [wrapperLog, watchdogLog, xrayLog])
+private let xraySupervisor = XraySupervisor(
+    binaryPath: xrayBinaryPath(),
+    configDirectoryPath: xrayConfigDirectoryPath(),
+    log: xrayLog
+)
+private let ipcServer = HelperSocketServer(
+    socketPath: helperSocketPath(),
+    log: { message in xrayLog.write("[ipc] \(message)") },
+    handler: { request in xraySupervisor.handleRequest(request) }
+)
+controller.xraySupervisor = xraySupervisor
+controller.socketServer = ipcServer
 private let signalSources = installSignalHandlers(controller)
 wrapperLog.write("starting Tailbar single helper; resources=\(helperResources.path)")
+do {
+    try ipcServer.start()
+} catch {
+    xrayLog.write("failed to start helper IPC server: \(error.localizedDescription)")
+    wrapperLog.write("failed to start helper IPC server: \(error.localizedDescription)")
+}
 
 controller.tick()
 let timer = Timer(timeInterval: 0.5, repeats: true) { _ in controller.tick() }

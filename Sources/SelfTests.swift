@@ -172,6 +172,7 @@ func runInterfaceSelfTests() {
     check(helperActionTitle(.openLoginItems) == "Open Login Items & Extensions",
           "helper action button title is stable")
     runXraySelfTests()
+    runXrayHelperSelfTests()
     print("Self-tests do not start the app UI, access the daemon, or modify VPN settings.")
 }
 
