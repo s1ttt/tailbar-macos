@@ -122,7 +122,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.4 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.5 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -155,16 +155,21 @@ installed from **Settings → Tailbar updates** with one click (v0.10.2 hardened
 that updater; v0.10.3 fixes the post-update relaunch by dismissing modal sheets
 and waiting for the old PID to exit, and adds helper-side stale-app recovery;
 v0.10.4 fixes the root-ownership validation failure after `ditto` extracted a
-ZIP with a non-root CI uid, and includes all v0.10.3 fixes).
+ZIP with a non-root CI uid; v0.10.5 clears stale failed-update errors left
+after a manual install — the helper resets a persisted `.failed` status whose
+target is older than or equal to the installed app version on startup and the
+app ignores such stale failures, while fresh errors for a newer target are
+still shown; includes all v0.10.2–v0.10.4 fixes).
 
 **Important one-time install from v0.10.2/v0.10.3:** the installed
 v0.10.2/v0.10.3 helper rejects the extracted `Tailbar.app` with
 `Downloaded Tailbar.app ... is not owned by root`, so an in-app update from
-those versions to v0.10.4 cannot start the new helper. Install v0.10.4 once
+those versions to v0.10.5 cannot start the new helper. Install v0.10.5 once
 manually with the one-line `install-release.sh` command below (or
-`./install-release.sh --version 0.10.4` / `./install.sh` from a source
+`./install-release.sh --version 0.10.5` / `./install.sh` from a source
 checkout). After that single manual install, future in-app updates work
-normally.
+normally. If you already have v0.10.4 installed, v0.10.4's helper normalizes
+extracted ownership, so v0.10.5 can be installed in-app with the button.
 
 ### Manual DMG / ZIP install
 
@@ -285,7 +290,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (562 passing checks in v0.10.4) without modifying routes, DNS, pf or VPN
+layers (582 passing checks in v0.10.5) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs

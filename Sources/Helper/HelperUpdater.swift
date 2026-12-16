@@ -187,7 +187,22 @@ final class HelperUpdater {
         )
         switch decision {
         case .none:
-            break
+            let hasJournalFile = journal != nil || lstatInfo(journalPath) != nil
+            if shouldClearStaleFailedUpdateStatus(
+                phase: status.phase,
+                targetVersion: status.targetVersion,
+                currentAppVersion: currentVersion,
+                hasJournal: hasJournalFile
+            ), let target = normalizedAppVersion(status.targetVersion),
+               let current = normalizedAppVersion(currentVersion) {
+                log("update: cleared stale failed status for v\(target) (installed v\(current))")
+                status = AppUpdateStatus(phase: .idle,
+                                         targetVersion: nil,
+                                         message: nil,
+                                         error: nil,
+                                         updatedAt: Date().timeIntervalSince1970)
+                persistLocked(status)
+            }
         case .interrupted(let message):
             log("update: \(message); marking status failed")
             status.phase = .failed
