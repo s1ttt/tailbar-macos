@@ -65,6 +65,14 @@ final class XrayHelperClient {
         try status(from: send(XrayHelperRequest(action: .status), timeout: timeout))
     }
 
+    func installUpdate(timeout: TimeInterval? = nil) throws -> AppUpdateStatus {
+        try updateStatus(from: send(XrayHelperRequest(action: .installUpdate), timeout: timeout))
+    }
+
+    func updateStatus(timeout: TimeInterval? = nil) throws -> AppUpdateStatus {
+        try updateStatus(from: send(XrayHelperRequest(action: .updateStatus), timeout: timeout))
+    }
+
     func send(_ request: XrayHelperRequest, timeout: TimeInterval? = nil) throws -> XrayHelperResponse {
         let line: Data
         do {
@@ -107,6 +115,22 @@ final class XrayHelperClient {
             throw XrayHelperClientError.invalidResponse(
                 socketPath: socketPath,
                 reason: "successful response is missing status"
+            )
+        }
+        return status
+    }
+
+    private func updateStatus(from response: XrayHelperResponse) throws -> AppUpdateStatus {
+        guard response.ok else {
+            throw XrayHelperClientError.helperError(
+                code: response.errorCode,
+                message: response.error ?? "update request was rejected without a message"
+            )
+        }
+        guard let status = response.updateStatus else {
+            throw XrayHelperClientError.invalidResponse(
+                socketPath: socketPath,
+                reason: "successful update response is missing updateStatus"
             )
         }
         return status

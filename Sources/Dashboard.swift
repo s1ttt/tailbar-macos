@@ -36,6 +36,7 @@ final class DashboardModel: ObservableObject {
     @Published var autoRepair = true
     @Published var networkHealth = "Network not checked yet"
     @Published var daemonUpdate = DaemonUpdateState()
+    @Published var appUpdate = AppUpdateState()
     @Published var helper = HelperStatusPresentation()
     @Published var startingService = false
     @Published var xrayData = XrayStoreData()
@@ -65,6 +66,8 @@ final class DashboardModel: ObservableObject {
     var onRepairNetwork: (() -> Void)?
     var onCheckDaemonUpdate: (() -> Void)?
     var onUpgradeDaemon: (() -> Void)?
+    var onCheckAppUpdate: (() -> Void)?
+    var onInstallAppUpdate: (() -> Void)?
     var onOpenLoginItems: (() -> Void)?
     var onXrayToggle: (() -> Void)?
     var onXraySelectConfig: ((String) -> Void)?
@@ -339,6 +342,25 @@ private struct DashboardView: View {
                 Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
             }
             if model.sheet == "Settings" {
+                Text("Tailbar updates").font(.headline)
+                Text(model.appUpdate.summaryLine).font(.callout).textSelection(.enabled)
+                HStack(spacing: 10) {
+                    Button(model.appUpdate.checkButtonTitle) {
+                        model.onCheckAppUpdate?()
+                    }.disabled(model.appUpdate.checking || model.appUpdate.updating)
+                    if model.appUpdate.updateAvailable || model.appUpdate.updating {
+                        Button(model.appUpdate.installButtonTitle) {
+                            model.onInstallAppUpdate?()
+                        }.disabled(model.busy || !model.appUpdate.canInstall)
+                    }
+                    if let url = model.appUpdate.releasePageURL {
+                        Button("Release notes") { NSWorkspace.shared.open(url) }
+                            .disabled(model.appUpdate.updating)
+                    }
+                }
+                Text("Downloads the latest official release from GitHub, verifies its SHA-256 checksum and code signature, and installs Tailbar plus its root helper through the existing helper. No Terminal or password prompt is needed; Tailscale reconnects briefly during the update.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
                 Text("Appearance").font(.headline)
                 Toggle("Hide Dock icon when all windows are closed", isOn: Binding(get: { model.hideDock }, set: {
                     model.hideDock = $0; model.onHideDock?($0)
@@ -441,6 +463,8 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onRepairNetwork: (() -> Void)? { didSet { model.onRepairNetwork = onRepairNetwork } }
     var onCheckDaemonUpdate: (() -> Void)? { didSet { model.onCheckDaemonUpdate = onCheckDaemonUpdate } }
     var onUpgradeDaemon: (() -> Void)? { didSet { model.onUpgradeDaemon = onUpgradeDaemon } }
+    var onCheckAppUpdate: (() -> Void)? { didSet { model.onCheckAppUpdate = onCheckAppUpdate } }
+    var onInstallAppUpdate: (() -> Void)? { didSet { model.onInstallAppUpdate = onInstallAppUpdate } }
     var onOpenLoginItems: (() -> Void)? { didSet { model.onOpenLoginItems = onOpenLoginItems } }
     var onXrayToggle: (() -> Void)? { didSet { model.onXrayToggle = onXrayToggle } }
     var onXraySelectConfig: ((String) -> Void)? { didSet { model.onXraySelectConfig = onXraySelectConfig } }

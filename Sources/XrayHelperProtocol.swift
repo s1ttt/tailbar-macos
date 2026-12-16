@@ -25,6 +25,8 @@ enum XrayHelperAction: String, Codable, Equatable {
     case start
     case stop
     case status
+    case installUpdate = "installUpdate"
+    case updateStatus = "updateStatus"
 }
 
 enum XrayState: String, Codable, Equatable {
@@ -180,6 +182,9 @@ struct XrayHelperResponse: Codable, Equatable {
     var status: XrayStatus?
     var errorCode: XrayHelperErrorCode?
     var error: String?
+    // Optional app-update reporting for installUpdate/updateStatus requests;
+    // older helpers/clients omit or ignore this field.
+    var updateStatus: AppUpdateStatus?
 
     init(
         ok: Bool,
@@ -187,6 +192,7 @@ struct XrayHelperResponse: Codable, Equatable {
         status: XrayStatus? = nil,
         errorCode: XrayHelperErrorCode? = nil,
         error: String? = nil,
+        updateStatus: AppUpdateStatus? = nil,
         version: Int = XrayHelperConstants.protocolVersion
     ) {
         self.version = version
@@ -195,10 +201,15 @@ struct XrayHelperResponse: Codable, Equatable {
         self.status = status
         self.errorCode = errorCode
         self.error = error
+        self.updateStatus = updateStatus
     }
 
     static func success(id: String?, status: XrayStatus) -> XrayHelperResponse {
         XrayHelperResponse(ok: true, id: id, status: status)
+    }
+
+    static func updateSuccess(id: String?, updateStatus: AppUpdateStatus) -> XrayHelperResponse {
+        XrayHelperResponse(ok: true, id: id, updateStatus: updateStatus)
     }
 
     static func failure(id: String?, code: XrayHelperErrorCode, message: String) -> XrayHelperResponse {

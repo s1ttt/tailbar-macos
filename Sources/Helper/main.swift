@@ -159,9 +159,17 @@ private final class HelperController {
     }
 
     func requestShutdown(signalNumber: Int32) {
+        shutdown(reason: "received signal \(signalNumber); stopping supervised helpers")
+    }
+
+    func requestRestartForUpdate() {
+        shutdown(reason: "update installed; restarting helper")
+    }
+
+    private func shutdown(reason: String) {
         guard !stopping else { return }
         stopping = true
-        logEverything("received signal \(signalNumber); stopping supervised helpers")
+        logEverything(reason)
 
         socketServer?.stop()
 
@@ -312,10 +320,17 @@ private let xraySupervisor = XraySupervisor(
     configDirectoryPath: xrayConfigDirectoryPath(),
     log: xrayLog
 )
+private let updater = HelperUpdater(
+    log: { message in xrayLog.write(message) },
+    onRestartRequested: { controller.requestRestartForUpdate() }
+)
 private let ipcServer = HelperSocketServer(
     socketPath: helperSocketPath(),
     log: { message in xrayLog.write("[ipc] \(message)") },
-    handler: { request in xraySupervisor.handleRequest(request) }
+    handler: { request in
+        if let updateResponse = updater.handleRequest(request) { return updateResponse }
+        return xraySupervisor.handleRequest(request)
+    }
 )
 controller.xraySupervisor = xraySupervisor
 controller.socketServer = ipcServer

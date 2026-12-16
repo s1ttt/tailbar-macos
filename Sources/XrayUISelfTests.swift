@@ -617,6 +617,8 @@ func runXrayUISelfTests() {
             return .success(id: request.id, status: XrayStatus(state: .running, pid: 5151, configId: helperProfileA.id))
         case .stop:
             return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .installUpdate, .updateStatus:
+            return .failure(id: request.id, code: .invalidRequest, message: "update actions are not handled by the Xray mock helper")
         }
     }
     autoHelper = XrayMockHelper(socketPath: autoSocketPath, expectedCount: 2, handler: autoHandler)

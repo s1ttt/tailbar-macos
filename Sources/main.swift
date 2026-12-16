@@ -243,6 +243,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let launchDate = Date()
     var startupRetryScheduled = false
     var daemonUpdate = DaemonUpdateState()
+    var appUpdate = AppUpdateState()
+    var relaunchingForUpdate = false
     var helperStatus = HelperStatusPresentation()
     lazy var xrayManager = XrayManager()
 

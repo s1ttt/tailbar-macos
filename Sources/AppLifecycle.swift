@@ -73,6 +73,8 @@ extension AppDelegate {
             controller.model.autoRepair = autoRepairNetwork
             controller.onCheckDaemonUpdate = { [weak self] in self?.checkDaemonUpdate(refreshFormula: true) }
             controller.onUpgradeDaemon = { [weak self] in self?.upgradeDaemon(nil) }
+            controller.onCheckAppUpdate = { [weak self] in self?.checkAppUpdate() }
+            controller.onInstallAppUpdate = { [weak self] in self?.installAppUpdate() }
             controller.onOpenLoginItems = { [weak self] in self?.openLoginItemsSettings() }
             controller.onAccount = { [weak self] in
                 self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
@@ -109,6 +111,9 @@ extension AppDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // The in-app updater replaces Tailbar.app and restarts the helper first;
+        // exiting here must not disconnect Tailscale or stop Xray for the new app.
+        if relaunchingForUpdate { return .terminateNow }
         if terminating { return .terminateNow }
         terminating = true
         pendingReconnect = nil
@@ -155,11 +160,12 @@ extension AppDelegate {
         dashboard?.model.transport = clientTransport
         dashboard?.model.networkHealth = networkHealth.line
         dashboard?.model.daemonUpdate = daemonUpdate
+        dashboard?.model.appUpdate = appUpdate
         dashboard?.model.helper = helperStatus
         dashboard?.model.startingService = currentStatus == nil && Date().timeIntervalSince(launchDate) < 15
         updateXrayDashboardFields()
         dashboard?.update(status: currentStatus, prefs: currentPrefs,
-                          busy: loginInProgress || commandInProgress || repairingNetwork || daemonUpdate.updating,
+                          busy: loginInProgress || commandInProgress || repairingNetwork || daemonUpdate.updating || appUpdate.updating,
                           proxy: proxyStatus, route: routeStatus)
     }
 

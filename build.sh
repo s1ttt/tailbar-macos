@@ -28,7 +28,7 @@ swiftc -O -target arm64-apple-macosx15.0 \
 swiftc -O -target arm64-apple-macosx15.0 \
   -Xcc "-fmodules-cache-path=$SWIFT_MODULE_CACHE" \
   -framework Foundation -o "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper" \
-  Sources/XrayHelperProtocol.swift Sources/XrayNetwork.swift Sources/Helper/*.swift
+  Sources/XrayHelperProtocol.swift Sources/XrayNetwork.swift Sources/TailbarUpdateSupport.swift Sources/Helper/*.swift
 
 cp Resources/Info.plist "$BUILD_DIR/Contents/Info.plist"
 cp Resources/AppIcon.icns "$BUILD_DIR/Contents/Resources/AppIcon.icns"

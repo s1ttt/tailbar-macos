@@ -400,6 +400,8 @@ final class XraySupervisor {
             return stopAndReport(requestID: request.id)
         case .status:
             return .success(id: request.id, status: currentStatus())
+        case .installUpdate, .updateStatus:
+            return .failure(id: request.id, code: .invalidRequest, message: "unsupported action for the Xray supervisor")
         }
     }
 
