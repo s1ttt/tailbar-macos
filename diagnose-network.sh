@@ -16,7 +16,7 @@ done
 
 section 'Local TCP proxy listeners (not a CONNECT health check)'
 for port in 10808 10809 10820; do
-  if nc -z -w1 127.0.0.1 "$port" 2>/dev/null; then
+  if nc -z -G 1 -w 1 127.0.0.1 "$port" </dev/null >/dev/null 2>&1; then
     printf '%s open\n' "$port"
   else
     printf '%s closed or unreachable\n' "$port"

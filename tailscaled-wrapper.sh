@@ -77,7 +77,7 @@ app_running() {
 
 bootstrap_proxy() {
   for port in 10808 10809 10820; do
-    if /usr/bin/nc -z -w1 127.0.0.1 "$port" 2>/dev/null; then
+    if /usr/bin/nc -z -G 1 -w 1 127.0.0.1 "$port" </dev/null >/dev/null 2>&1; then
       printf 'http://127.0.0.1:%s' "$port"
       return 0
     fi
@@ -91,6 +91,18 @@ current_route_mode() {
   else
     printf 'legacy'
   fi
+}
+
+route_mode_restart_safe() {
+  # Restarting tailscaled during an active connect/login would kill the
+  # `tailscale up` command and can leave the UI stuck updating. Only restart
+  # when the daemon is stopped/idle (or its socket is not up yet); an active
+  # daemon handles the default-interface change via its own network monitor.
+  local status state
+  status="$(read_status_json || true)"
+  [ -n "$status" ] || return 0
+  state="$(printf '%s' "$status" | /usr/bin/plutil -extract BackendState raw -o - - 2>/dev/null || true)"
+  [ -z "$state" ] || [ "$state" = "Stopped" ]
 }
 
 read_status_json() {
@@ -256,8 +268,8 @@ while true; do
           route_restart_window=$now
           route_restart_streak=0
         fi
-        if [ $((now - last_route_restart)) -ge 15 ] && [ "$route_restart_streak" -lt 3 ]; then
-          log "route mode changed ($active_route_mode -> $route_mode); restarting tailscaled"
+        if [ $((now - last_route_restart)) -ge 15 ] && [ "$route_restart_streak" -lt 3 ] && route_mode_restart_safe; then
+          log "route mode changed ($active_route_mode -> $route_mode); restarting idle tailscaled"
           route_restart_streak=$((route_restart_streak + 1))
           last_route_restart=$now
           stop_child
@@ -266,6 +278,13 @@ while true; do
           route_mode_polls=0
           sleep 1
           continue
+        elif [ "$route_mode_polls" -ge "$required_route_polls" ]; then
+          # Active daemon will follow the default-interface change itself;
+          # stop trying to restart it for this transition.
+          log "route mode changed ($active_route_mode -> $route_mode); keeping active tailscaled"
+          active_route_mode="$route_mode"
+          pending_route_mode=""
+          route_mode_polls=0
         fi
       fi
     else

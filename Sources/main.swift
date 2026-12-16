@@ -727,7 +727,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func isPortOpen(_ port: Int) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-        process.arguments = ["-z", "-w1", "127.0.0.1", "\(port)"]
+        // -G caps the TCP connect phase (macOS nc -w only caps idle I/O after
+        // connect), so a dropped loopback SYN can never freeze UI refresh.
+        process.arguments = ["-z", "-G", "1", "-w", "1", "127.0.0.1", "\(port)"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return false }
         process.waitUntilExit()
         return process.terminationStatus == 0
@@ -865,7 +870,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // tailscale's own defaults (accept-routes off, accept-dns on,
             // shields-up off) — restore whatever the user had before, so
             // every Connect/Log in doesn't quietly drop subnet routing etc.
-            let (output, code) = runTailscale(["up", "--reset"])
+            var (output, code) = runTailscale(["up", "--reset"])
+            // The helper may briefly replace tailscaled when switching between
+            // legacy and Xray route modes. Retry the connect command if the
+            // local socket is momentarily absent instead of showing an error
+            // and leaving the UI stuck in "Updating".
+            var daemonRetries = 0
+            while code != 0 && daemonRetries < 10 &&
+                  (output.contains("dial unix /var/run/tailscaled.socket") ||
+                   output.lowercased().contains("failed to connect to local tailscale daemon")) {
+                Thread.sleep(forTimeInterval: 1.0)
+                daemonRetries += 1
+                (output, code) = runTailscale(["up", "--reset"])
+            }
             // --reset rewrites persisted prefs to Tailscale defaults before it
             // contacts control, so a failed/logged-out up still leaves
             // accept-routes=false behind. Always restore the user's prefs.

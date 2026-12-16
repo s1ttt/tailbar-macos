@@ -159,7 +159,7 @@ struct XrayNetworkDecision: Equatable, Sendable {
 }
 
 enum XrayNetworkPolicy {
-    static let defaultMarkerMaxAge = 10
+    static let defaultMarkerMaxAge = 20
 
     static func evaluate(
         state: XrayNetworkState?,
@@ -572,7 +572,16 @@ enum XrayFirewallRules {
         var lines: [String] = []
         lines.append("# Managed by TailbarHelper XrayNetworkGuard; do not edit.")
         lines.append("# Active while Xray TUN mode is enabled (fail-closed outer tunnel).")
+        // Loopback must work in both directions: the helper's shell workers,
+        // Tailbar's local proxy probe (nc to 127.0.0.1) and local IPC/HTTP
+        // tools must never be blocked by fail-closed rules.
+        lines.append("pass in quick on lo0 all")
         lines.append("pass out quick on lo0 all")
+        lines.append("pass out quick inet from any to 127.0.0.0/8")
+        lines.append("pass in quick inet from 127.0.0.0/8 to any")
+        lines.append("pass out quick inet6 from any to ::1")
+        lines.append("pass in quick inet6 from ::1 to any")
+        lines.append("pass in quick on utun* all")
         lines.append("pass out quick on utun* all")
         let validUtuns = utunInterfaces.filter { name in
             guard name.hasPrefix("utun"), name.count > 4 else { return false }
@@ -584,6 +593,7 @@ enum XrayFirewallRules {
                 let r = Int(rhs.dropFirst(4)) ?? 0
                 return l == r ? lhs < rhs : l < r
             }
+            lines.append("pass in quick on { \(sortedUtuns.joined(separator: ", ")) } all")
             lines.append("pass out quick on { \(sortedUtuns.joined(separator: ", ")) } all")
         }
         lines.append("pass out quick inet proto udp from any port 68 to any port 67 keep state")
