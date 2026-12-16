@@ -31,6 +31,7 @@ final class HelperUpdater {
     private let onRestartRequested: (_ reloadPlist: Bool) -> Void
     private let reloadLaunchdPlist: (_ plistPath: String, _ waitForCurrentProcessExit: Bool) -> Void
     private let recoveryEnvironment: HelperStaleAppRecoveryEnvironment
+    private let ownershipEnvironment: UpdateOwnershipEnvironment
     private let stateQueue = DispatchQueue(label: "app.tailbar.helper.update-state")
     private let workQueue = DispatchQueue(label: "app.tailbar.helper.update-work", qos: .utility)
     private var status: AppUpdateStatus
@@ -44,7 +45,8 @@ final class HelperUpdater {
         log: @escaping Log,
         onRestartRequested: @escaping (_ reloadPlist: Bool) -> Void,
         reloadLaunchdPlist: @escaping (_ plistPath: String, _ waitForCurrentProcessExit: Bool) -> Void = HelperLaunchdPlistReload.schedule,
-        recoveryEnvironment: HelperStaleAppRecoveryEnvironment = HelperStaleAppRecoveryEnvironment()
+        recoveryEnvironment: HelperStaleAppRecoveryEnvironment = HelperStaleAppRecoveryEnvironment(),
+        ownershipEnvironment: UpdateOwnershipEnvironment = .system
     ) {
         self.appBundlePath = appBundlePath
         self.helperDirectoryPath = helperDirectoryPath
@@ -55,6 +57,7 @@ final class HelperUpdater {
         self.onRestartRequested = onRestartRequested
         self.reloadLaunchdPlist = reloadLaunchdPlist
         self.recoveryEnvironment = recoveryEnvironment
+        self.ownershipEnvironment = ownershipEnvironment
         self.status = AppUpdateStatus(phase: .idle, updatedAt: Date().timeIntervalSince1970)
 
         if let data = FileManager.default.contents(atPath: statusPath),
@@ -542,11 +545,21 @@ final class HelperUpdater {
     }
 
     private func requireDirectoryNotSymlink(_ path: String, description: String) throws {
-        _ = try requireUpdateDirectoryNotSymlink(path: path, description: description)
+        _ = try requireUpdateDirectoryNotSymlink(path: path,
+                                                 description: description,
+                                                 environment: ownershipEnvironment)
+    }
+
+    private func validateExistingAppDirectory(_ path: String, description: String) throws {
+        _ = try requireExistingAppDirectoryNotSymlink(path: path,
+                                                      description: description,
+                                                      environment: ownershipEnvironment)
     }
 
     private func requireRegularFileNotSymlink(_ path: String, description: String) throws -> UpdatePathEntryInfo {
-        try requireUpdateRegularFileNotSymlink(path: path, description: description)
+        try requireUpdateRegularFileNotSymlink(path: path,
+                                               description: description,
+                                               environment: ownershipEnvironment)
     }
 
     private func renameItem(atPath source: String, toPath destination: String, description: String) throws {
@@ -595,7 +608,8 @@ final class HelperUpdater {
                 log("update: skipping backup cleanup for non-directory \(name)")
                 continue
             }
-            if info.st_uid != 0 && info.st_uid != geteuid() {
+            if shouldSkipInAppBackupPrune(ownerUID: UInt32(info.st_uid),
+                                          effectiveUID: UInt32(geteuid())) {
                 log("update: skipping backup \(name) owned by uid \(info.st_uid)")
                 continue
             }
@@ -816,7 +830,8 @@ final class HelperUpdater {
         // Symlinks and special files are rejected during preflight without
         // following them and before anything is changed.
         _ = try normalizeExtractedUpdateTree(rootPath: extracted,
-                                             description: "Downloaded update archive")
+                                             description: "Downloaded update archive",
+                                             environment: ownershipEnvironment)
         let app = extracted + "/Tailbar.app"
         try requireDirectoryNotSymlink(app, description: "Downloaded Tailbar.app")
 
@@ -927,10 +942,10 @@ final class HelperUpdater {
         return entries
     }
 
-    private func installUpdate(extractedApp: String,
-                               plan: [HelperInstallPlanItem],
-                               workDir: String,
-                               targetVersion: String) throws -> UpdateTransactionJournal {
+    func installUpdate(extractedApp: String,
+                       plan: [HelperInstallPlanItem],
+                       workDir: String,
+                       targetVersion: String) throws -> UpdateTransactionJournal {
         let fm = FileManager.default
 
         let planSourceForPlist = plan.first { $0.destinationPath == helperPlistPath }
@@ -971,12 +986,9 @@ final class HelperUpdater {
             }
         }
 
-        let appInfo = lstatInfo(appBundlePath)
-        let appExisted = appInfo != nil
-        if let appInfo {
-            guard (appInfo.st_mode & S_IFMT) == S_IFDIR else {
-                throw HelperUpdateError.failed("Existing \(appBundlePath) is not a real directory (or is a symbolic link)")
-            }
+        let appExisted = lstatInfo(appBundlePath) != nil
+        if appExisted {
+            try validateExistingAppDirectory(appBundlePath, description: "Existing Tailbar.app")
         }
         var backupAppPath: String?
         if appExisted {
@@ -1037,7 +1049,8 @@ final class HelperUpdater {
             // ditto may preserve source ownership on the staged copy; normalize
             // it as well so the root-owned checks and final rename are safe.
             _ = try normalizeExtractedUpdateTree(rootPath: stagedApp,
-                                                 description: "Staged Tailbar.app")
+                                                 description: "Staged Tailbar.app",
+                                                 environment: ownershipEnvironment)
             try requireDirectoryNotSymlink(stagedApp, description: "Staged Tailbar.app")
             try runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp], timeout: 60,
                            description: "Staged app signature verification")
@@ -1045,7 +1058,7 @@ final class HelperUpdater {
             let appParent = (appBundlePath as NSString).deletingLastPathComponent
             try ensureDirectory(appParent, mode: 0o755, enforceExistingMode: false)
             if appExisted {
-                try requireDirectoryNotSymlink(appBundlePath, description: "Existing Tailbar.app")
+                try validateExistingAppDirectory(appBundlePath, description: "Existing Tailbar.app")
             } else if lstatInfo(appBundlePath) != nil {
                 throw HelperUpdateError.failed("Tailbar.app appeared during the update")
             }

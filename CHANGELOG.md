@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.10.6 — fix in-app updates from user-owned Tailbar.app (2026-12-16)
+
+- **Fixed `Existing Tailbar.app at /Applications/Tailbar.app is not owned by
+  root (changes rolled back)`:** manual installs (`install-release.sh` /
+  `install.sh`) create `/Applications/Tailbar.app` owned by the console user
+  (for example `michael:staff`), while only helper files and the plist are
+  root-owned. The root helper validated the existing app with the strict
+  root-ownership directory check and rejected the legitimate user-owned bundle
+  before replacing it. A dedicated
+  `requireExistingAppDirectoryNotSymlink` check now accepts user-owned real
+  directories at the expected absolute standardized `Tailbar.app` path while
+  still rejecting missing paths, regular/special files and symlinks. It is
+  used for both the initial check and the check before renaming the app to a
+  backup; extracted/staged/helper/work-dir/plist/journal checks remain
+  root-only. Rollback restores the old user-owned app by rename, and the root
+  helper can prune user-owned `backup-update-*` backups it created.
+- **One-time manual install required from v0.10.4/v0.10.5 (and older):** the
+  old installed helper still performs the strict existing-app check and will
+  fail in-app update to v0.10.6. Install v0.10.6 once manually via
+  `install-release.sh` (or `./install-release.sh --version 0.10.6` /
+  `./install.sh`); afterwards in-app updates work for both user-owned and
+  root-owned app bundles. Alternative for v0.10.4/v0.10.5 only:
+  `sudo chown -R root:wheel /Applications/Tailbar.app` lets the old helper
+  install the fix in-app, but the manual one-time v0.10.6 install is
+  recommended. Includes all v0.10.2–v0.10.5 fixes.
+- **Tests and docs:** added pure root-mode ownership tests (injectable
+  `euid`/`lstat`) and temporary integration tests for user-owned existing app
+  install/backup/rollback and symlink rejection without changes; `610`
+  passing self-test checks. Updated release notes, README, Russian docs,
+  install docs, `install-release.sh` help examples and version `0.10.6`
+  (build 17).
+
 ## 0.10.5 — clear stale failed update status after manual install (2026-12-16)
 
 - **Fixed stale `Downloaded Tailbar.app ... is not owned by root` error in

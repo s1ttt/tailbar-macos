@@ -339,6 +339,16 @@ func staleWorkDirectoryNames(existingNames: [String], excluding: String? = nil) 
     }.sorted()
 }
 
+/// The root helper creates in-app backups by renaming the existing
+/// `/Applications/Tailbar.app`, which may legitimately be owned by the console
+/// user after a manual install. Root can remove those `backup-update-*`
+/// directories; non-root callers only prune backups owned by themselves or
+/// root, preserving the existing ownership guard outside root mode.
+func shouldSkipInAppBackupPrune(ownerUID: UInt32, effectiveUID: UInt32) -> Bool {
+    if effectiveUID == 0 { return false }
+    return ownerUID != 0 && ownerUID != effectiveUID
+}
+
 // MARK: - Code signature identity checks
 
 struct CodeSignatureInfo: Equatable {
@@ -811,15 +821,45 @@ func updatePathEntryType(fromMode mode: mode_t) -> UpdatePathEntryType {
 func requireUpdateDirectoryNotSymlink(
     path: String,
     description: String,
+    requireRootOwner: Bool = true,
     environment: UpdateOwnershipEnvironment = .system
 ) throws -> UpdatePathEntryInfo {
     guard let info = environment.entryInfo(path), info.type == .directory else {
         throw UpdateOwnershipError.failed("\(description) at \(path) is missing, not a directory, or a symbolic link")
     }
-    if environment.effectiveUID() == 0, info.ownerUID != 0 {
+    if requireRootOwner, environment.effectiveUID() == 0, info.ownerUID != 0 {
         throw UpdateOwnershipError.failed("\(description) at \(path) is not owned by root")
     }
     return info
+}
+
+/// Validates the existing `/Applications/Tailbar.app` that an in-app update
+/// is about to move to a backup path. A normal manual install (install.sh or
+/// install-release.sh) creates the app bundle owned by the console user, not
+/// root, and the root helper can still safely rename and replace that real
+/// directory. Ownership is therefore not restricted to root here, but the
+/// path must be the expected absolute Tailbar.app bundle path and `lstat` must
+/// show a real directory (symlinks, files and missing paths are rejected).
+/// Extracted, staged, helper, backup and journal paths keep the strict
+/// root-owned checks via `requireUpdateDirectoryNotSymlink`/regular-file checks.
+func requireExistingAppDirectoryNotSymlink(
+    path: String,
+    description: String = "Existing Tailbar.app",
+    environment: UpdateOwnershipEnvironment = .system
+) throws -> UpdatePathEntryInfo {
+    guard (path as NSString).isAbsolutePath,
+          (path as NSString).standardizingPath == path,
+          (path as NSString).lastPathComponent == "Tailbar.app" else {
+        throw UpdateOwnershipError.failed(
+            "\(description) path at \(path) is not an expected absolute Tailbar.app bundle path"
+        )
+    }
+    return try requireUpdateDirectoryNotSymlink(
+        path: path,
+        description: description,
+        requireRootOwner: false,
+        environment: environment
+    )
 }
 
 func requireUpdateRegularFileNotSymlink(
