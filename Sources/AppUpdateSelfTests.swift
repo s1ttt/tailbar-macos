@@ -338,9 +338,59 @@ func runAppUpdateSelfTests() {
           "stale installed status older than the app resets instead of relaunching")
     check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, error: "checksum mismatch"),
                                   installedVersion: "0.10.1") == .failed("checksum mismatch"),
-          "failed helper status surfaces its error in the app")
+          "failed helper status without target surfaces its error in the app")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                                  error: "Downloaded Tailbar.app at /x is not owned by root"),
+                                  installedVersion: "0.10.4") == .ignore,
+          "stale failed status for an older target is ignored when a newer app is installed")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, targetVersion: "0.10.4",
+                                                  error: "Downloaded Tailbar.app at /x is not owned by root"),
+                                  installedVersion: "0.10.4") == .ignore,
+          "stale failed status for the installed target version is ignored")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, targetVersion: "0.10.5",
+                                                  error: "Downloaded Tailbar.app at /x is not owned by root"),
+                                  installedVersion: "0.10.4")
+            == .failed("Downloaded Tailbar.app at /x is not owned by root"),
+          "failed status for a newer target still surfaces its error")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, targetVersion: "not-a-version",
+                                                  error: "checksum mismatch"),
+                                  installedVersion: "0.10.4") == .failed("checksum mismatch"),
+          "failed status with invalid target version stays visible")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, targetVersion: "0.10.3", error: "  "),
+                                  installedVersion: "0.10.4") == .ignore,
+          "stale failed status is ignored even without an error message")
     check(classifyAppUpdateStatus(AppUpdateStatus(phase: .idle), installedVersion: "0.10.1") == .ignore,
           "idle helper status is ignored")
+
+    // Helper startup cleanup classification for stale failed statuses.
+    check(shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                             currentAppVersion: "0.10.4", hasJournal: false),
+          "stale failed status target 0.10.3 is cleared when 0.10.4 is installed")
+    check(shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "0.10.4",
+                                             currentAppVersion: "0.10.4", hasJournal: false),
+          "stale failed status target equal to installed version is cleared")
+    check(!shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "0.10.5",
+                                              currentAppVersion: "0.10.4", hasJournal: false),
+          "fresh failed status for a newer target is kept")
+    check(!shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: nil,
+                                              currentAppVersion: "0.10.4", hasJournal: false) &&
+          !shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "bad",
+                                              currentAppVersion: "0.10.4", hasJournal: false) &&
+          !shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                              currentAppVersion: nil, hasJournal: false),
+          "failed status without comparable target/installed versions is kept conservatively")
+    check(!shouldClearStaleFailedUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                              currentAppVersion: "0.10.4", hasJournal: true),
+          "retained recovery journal blocks stale failed status cleanup")
+    check(!shouldClearStaleFailedUpdateStatus(phase: .idle, targetVersion: "0.10.3",
+                                              currentAppVersion: "0.10.4", hasJournal: false) &&
+          !shouldClearStaleFailedUpdateStatus(phase: .installed, targetVersion: "0.10.3",
+                                              currentAppVersion: "0.10.4", hasJournal: false) &&
+          !shouldClearStaleFailedUpdateStatus(phase: .installing, targetVersion: "0.10.3",
+                                              currentAppVersion: "0.10.4", hasJournal: false) &&
+          !shouldClearStaleFailedUpdateStatus(phase: .restartingHelper, targetVersion: "0.10.3",
+                                              currentAppVersion: "0.10.4", hasJournal: false),
+          "stale failed cleanup only applies to failed status and leaves recovery phases alone")
 
     // External inline-update relaunch command: waits for the old PID, escalates
     // after a grace period and only then opens the new app (with -n fallback).
@@ -650,6 +700,7 @@ func runAppUpdateSelfTests() {
     }
 
     runUpdaterOwnershipTempIntegrationTests()
+    runHelperStartupStaleFailedStatusTempIntegrationTests()
 }
 
 private struct MockExtractedTreePaths {
@@ -921,5 +972,193 @@ private func runUpdaterOwnershipTempIntegrationTests() {
               "temp integration: temp archive/extracted fixture is removed")
     } catch {
         check(false, "temp integration failed: \(error.localizedDescription)")
+    }
+}
+
+private final class HelperUpdateLogCapture {
+    var lines: [String] = []
+}
+
+private func runHelperStartupStaleFailedStatusTempIntegrationTests() {
+    func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+        selfTestCheck(condition(), message)
+    }
+
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory
+        .appendingPathComponent("tailbar-helper-startup-status-\(UUID().uuidString)", isDirectory: true)
+    do {
+        try fm.createDirectory(at: base, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+    } catch {
+        check(false, "helper startup temp fixture could not create temp directory: \(error.localizedDescription)")
+        return
+    }
+    defer { try? fm.removeItem(at: base) }
+
+    struct Fixture {
+        let appBundlePath: String
+        let helperDirectoryPath: String
+        let helperPlistPath: String
+        let statusPath: String
+        let journalPath: String
+        let updateDirectory: String
+    }
+
+    func makeFixture(_ name: String, installedVersion: String) throws -> Fixture {
+        let root = base.appendingPathComponent(name, isDirectory: true).path
+        let app = root + "/Applications/Tailbar.app"
+        let contents = app + "/Contents"
+        try fm.createDirectory(atPath: contents, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o755])
+        let infoPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>\(installedVersion)</string></dict></plist>
+        """
+        try Data(infoPlist.utf8).write(to: URL(fileURLWithPath: contents + "/Info.plist"))
+        let updateDirectory = root + "/Library/Application Support/Tailbar/update"
+        try fm.createDirectory(atPath: updateDirectory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        return Fixture(
+            appBundlePath: app,
+            helperDirectoryPath: root + "/Library/PrivilegedHelperTools/app.tailbar.helper",
+            helperPlistPath: root + "/Library/LaunchDaemons/app.tailbar.helperd.plist",
+            statusPath: updateDirectory + "/status.json",
+            journalPath: updateDirectory + "/journal.json",
+            updateDirectory: updateDirectory
+        )
+    }
+
+    func makeUpdater(_ fixture: Fixture, logs: HelperUpdateLogCapture) -> HelperUpdater {
+        HelperUpdater(
+            appBundlePath: fixture.appBundlePath,
+            helperDirectoryPath: fixture.helperDirectoryPath,
+            helperPlistPath: fixture.helperPlistPath,
+            statusPath: fixture.statusPath,
+            log: { logs.lines.append($0) },
+            onRestartRequested: { _ in },
+            reloadLaunchdPlist: { _, _ in },
+            recoveryEnvironment: HelperStaleAppRecoveryEnvironment(
+                startupDelay: 0,
+                terminationGrace: 0,
+                killGrace: 0,
+                listProcesses: { [] },
+                isProcessAlive: { _ in false },
+                sendSignal: { _, _ in },
+                consoleUserUID: { nil },
+                launchApp: { _, _ in false },
+                sleep: { _ in }
+            )
+        )
+    }
+
+    func writeStatus(_ status: AppUpdateStatus, to path: String) throws {
+        let data = try JSONEncoder().encode(status)
+        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    func readStatus(_ path: String) -> AppUpdateStatus? {
+        guard let data = fm.contents(atPath: path) else { return nil }
+        return try? JSONDecoder().decode(AppUpdateStatus.self, from: data)
+    }
+
+    func liveStatus(_ updater: HelperUpdater) -> AppUpdateStatus? {
+        updater.handleRequest(XrayHelperRequest(action: .updateStatus, id: "selftest-update-status"))?.updateStatus
+    }
+
+    do {
+        let fixture = try makeFixture("stale-failed", installedVersion: "0.10.4")
+        let staleError = "Downloaded Tailbar.app at /Library/Application Support/Tailbar/update/work-old/extracted/Tailbar.app is not owned by root"
+        let stale = AppUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                    message: "Update failed", error: staleError, updatedAt: 100)
+        try writeStatus(stale, to: fixture.statusPath)
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, logs: logs)
+        let live = liveStatus(updater)
+        let persisted = readStatus(fixture.statusPath)
+        check(live?.phase == .idle && live?.targetVersion == nil &&
+              live?.message == nil && live?.error == nil &&
+              (live?.updatedAt ?? 0) > 100,
+              "helper startup temp test clears stale failed 0.10.3 status when 0.10.4 is installed")
+        check(persisted == live && persisted?.phase == .idle,
+              "helper startup temp test persists cleared stale failed status to status.json")
+        check(logs.lines.contains("update: cleared stale failed status for v0.10.3 (installed v0.10.4)"),
+              "helper startup temp test logs stale failed status cleanup")
+    } catch {
+        check(false, "helper startup stale failed temp test failed: \(error.localizedDescription)")
+    }
+
+    do {
+        let fixture = try makeFixture("newer-failed", installedVersion: "0.10.4")
+        let error = "Downloaded Tailbar.app at /tmp/extracted/Tailbar.app is not owned by root"
+        let failed = AppUpdateStatus(phase: .failed, targetVersion: "0.10.5",
+                                     message: "Update failed", error: error, updatedAt: 200)
+        try writeStatus(failed, to: fixture.statusPath)
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, logs: logs)
+        let live = liveStatus(updater)
+        let persisted = readStatus(fixture.statusPath)
+        check(live?.phase == .failed && live?.targetVersion == "0.10.5" &&
+              live?.message == "Update failed" && live?.error == error &&
+              live?.updatedAt == 200,
+              "helper startup temp test keeps failed status for newer target 0.10.5 on installed 0.10.4")
+        check(persisted == live &&
+              !logs.lines.contains(where: { $0.contains("cleared stale failed status") }),
+              "helper startup temp test does not clear or persist changes for newer failed target")
+    } catch {
+        check(false, "helper startup newer failed temp test failed: \(error.localizedDescription)")
+    }
+
+    do {
+        let fixture = try makeFixture("failed-with-journal", installedVersion: "0.10.4")
+        let error = "Update was interrupted and rollback is incomplete: helper file restore failed"
+        let failed = AppUpdateStatus(phase: .failed, targetVersion: "0.10.3",
+                                     message: "Update failed", error: error, updatedAt: 300)
+        try writeStatus(failed, to: fixture.statusPath)
+        let workDir = fixture.updateDirectory + "/work-abcdef"
+        let backup = workDir + "/helper-backup/0-TailbarHelper"
+        try fm.createDirectory(atPath: (backup as NSString).deletingLastPathComponent,
+                               withIntermediateDirectories: true)
+        try Data("helper-backup".utf8).write(to: URL(fileURLWithPath: backup))
+        let journal = UpdateTransactionJournal(
+            schemaVersion: 1, targetVersion: "0.10.3", workDir: workDir,
+            backupAppPath: nil, appExistedBefore: false, helperBackups: [],
+            plistPath: fixture.helperPlistPath, plistChanged: false,
+            phase: .failed, startedAt: 1
+        )
+        try JSONEncoder().encode(journal).write(to: URL(fileURLWithPath: fixture.journalPath))
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, logs: logs)
+        let live = liveStatus(updater)
+        let persisted = readStatus(fixture.statusPath)
+        check(live == failed && persisted == failed &&
+              fm.fileExists(atPath: fixture.journalPath) &&
+              fm.fileExists(atPath: backup),
+              "helper startup temp test keeps stale failed status, journal and backups when journal exists")
+        check(logs.lines.contains(where: { $0.contains("recovery journal retained for manual recovery") }) &&
+              !logs.lines.contains(where: { $0.contains("cleared stale failed status") }),
+              "helper startup temp test logs retained journal and skips stale cleanup")
+    } catch {
+        check(false, "helper startup journal temp test failed: \(error.localizedDescription)")
+    }
+
+    do {
+        let fixture = try makeFixture("interrupted-installing", installedVersion: "0.10.4")
+        let installing = AppUpdateStatus(phase: .installing, targetVersion: "0.10.3",
+                                         message: "Installing Tailbar v0.10.3…", error: nil, updatedAt: 400)
+        try writeStatus(installing, to: fixture.statusPath)
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, logs: logs)
+        let live = liveStatus(updater)
+        let persisted = readStatus(fixture.statusPath)
+        check(live?.phase == .failed &&
+              live?.error == "Update was interrupted before completion" &&
+              live?.targetVersion == "0.10.3" && persisted == live,
+              "helper startup temp test still runs interrupted installing recovery instead of stale cleanup")
+        check(!logs.lines.contains(where: { $0.contains("cleared stale failed status") }),
+              "helper startup temp test does not replace interrupted install recovery with idle")
+    } catch {
+        check(false, "helper startup interrupted install temp test failed: \(error.localizedDescription)")
     }
 }

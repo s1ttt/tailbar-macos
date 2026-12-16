@@ -24,7 +24,8 @@ SWIFT_MODULE_CACHE="/private/tmp/tailbar-swift-cache"
 mkdir -p "$SWIFT_MODULE_CACHE"
 swiftc -O -target arm64-apple-macosx15.0 \
   -Xcc "-fmodules-cache-path=$SWIFT_MODULE_CACHE" \
-  -framework AppKit -o "$BUILD_DIR/Contents/MacOS/$APP_NAME" Sources/*.swift
+  -framework AppKit -o "$BUILD_DIR/Contents/MacOS/$APP_NAME" Sources/*.swift \
+  Sources/Helper/HelperAppRecovery.swift Sources/Helper/HelperUpdater.swift
 swiftc -O -target arm64-apple-macosx15.0 \
   -Xcc "-fmodules-cache-path=$SWIFT_MODULE_CACHE" \
   -framework Foundation -o "$BUILD_DIR/Contents/Library/HelperTools/TailbarHelper" \

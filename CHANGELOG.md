@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.5 — clear stale failed update status after manual install (2026-12-16)
+
+- **Fixed stale `Downloaded Tailbar.app ... is not owned by root` error in
+  Settings:** after a failed v0.10.2/v0.10.3 in-app update and a later manual
+  install (for example v0.10.4), the persisted `.failed` status for the old
+  v0.10.3 target was replayed to the app on every refresh. Shared
+  `classifyAppUpdateStatus` now ignores `.failed` statuses whose target is not
+  newer than the installed app (`target <= installed`), so stale errors no
+  longer reappear. Failed statuses for a newer target, or without a valid
+  target version, are still surfaced; active/installed polling and relaunch
+  behavior are unchanged.
+- **Helper startup cleanup:** on startup, a persisted `.failed` status whose
+  explicit target is older than or equal to the installed
+  `/Applications/Tailbar.app` version is reset to `.idle` (target, message and
+  error cleared, `updatedAt` refreshed), persisted durably, and logged as
+  `update: cleared stale failed status for vX (installed vY)`. Newer-target
+  failures are kept, missing/invalid target versions are left untouched, and a
+  retained recovery journal (incomplete rollback) blocks cleanup so journals
+  and backups are never discarded.
+- **Tests and docs:** added shared classification/cleanup tests plus temporary
+  helper-startup integration tests with injectable paths (stale failed → idle +
+  persisted, newer failed kept, journal blocks cleanup, interrupted install
+  recovery unchanged); `582` passing self-test checks. Updated release notes,
+  README, Russian docs, install docs and version `0.10.5` (build 16). Includes
+  all v0.10.2–v0.10.4 fixes; updating from v0.10.4 via **Settings → Tailbar
+  updates** works in-app (the v0.10.4 helper already normalizes ownership) and
+  also exercises auto-relaunch.
+
 ## 0.10.4 — fix in-app update root-ownership failure (2026-12-16)
 
 - **Fixed `Downloaded Tailbar.app ... is not owned by root`:** the root helper

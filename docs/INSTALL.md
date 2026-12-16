@@ -60,10 +60,12 @@ the helper is embedded in the app and installed by this script.
 helper that rejected its freshly extracted `Tailbar.app` with
 `Downloaded Tailbar.app ... is not owned by root` (`ditto` kept the non-root CI
 uid stored in the release ZIP). The old helper therefore cannot install
-v0.10.4 in-app. Install v0.10.4 once manually with the one-line
-`install-release.sh` command above (or `./install-release.sh --version 0.10.4`
+v0.10.5 in-app. Install v0.10.5 once manually with the one-line
+`install-release.sh` command above (or `./install-release.sh --version 0.10.5`
 / `./install.sh` from a source checkout). After that single manual install,
-future in-app updates work normally from Settings.
+future in-app updates work normally from Settings. If v0.10.4 is already
+installed, its helper already normalizes extracted ownership, so v0.10.5 can be
+installed in-app with the button (which also exercises auto-relaunch).
 
 From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
 
@@ -126,6 +128,15 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   no console user is available, and does nothing when no stale process exists
   or the current app is already running. This lets an update from v0.10.2 or
   v0.10.3 finish automatically once the new helper starts.
+- **Stale failed status cleanup:** a persisted `.failed` status whose target is
+  older than or equal to the installed app version (for example the old v0.10.3
+  ownership failure left after a manual v0.10.4 install) is ignored by the app
+  on refresh and reset to `.idle` (target/message/error cleared, `updatedAt`
+  refreshed) and persisted durably by the helper on startup, logging
+  `update: cleared stale failed status for vX (installed vY)`. Failed statuses
+  for a newer target or without a valid target version are still shown; a
+  retained recovery journal (incomplete rollback) blocks cleanup so journals and
+  backups are preserved.
 - **Release notes** opens the GitHub release page.
 
 Tailscale reconnects briefly while the helper restarts; an active Xray tunnel
@@ -152,13 +163,13 @@ fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.4-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.5-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.4-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.4-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.5-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.5-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -190,7 +201,7 @@ and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ```sh
 ./build.sh
-./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 562 passing checks in v0.10.4
+./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 582 passing checks in v0.10.5
 codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```

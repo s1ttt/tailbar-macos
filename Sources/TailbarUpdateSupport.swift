@@ -466,8 +466,38 @@ func classifyAppUpdateStatus(_ status: AppUpdateStatus, installedVersion: String
         return .installedCurrent(targetVersion: target)
     case .failed:
         let message = status.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A failed status whose target is not newer than the installed app is
+        // stale (for example the old v0.10.2/v0.10.3 ownership failure left
+        // behind after a manual install of v0.10.4). It must not keep
+        // reappearing in Settings on every refresh. Failed statuses with a
+        // newer target, or without a valid target/installed version to compare,
+        // are still surfaced so fresh errors are never hidden.
+        if let target = normalizedAppVersion(status.targetVersion),
+           let installed = normalizedAppVersion(installedVersion),
+           !isNewerAppVersion(target, than: installed) {
+            return .ignore
+        }
         return .failed(message.isEmpty ? "Update failed" : message)
     }
+}
+
+/// Helper startup cleanup decision for a persisted failed status. Only a
+/// clearly stale failure (explicit target <= installed app version, no
+/// recovery journal) may be reset to idle. A newer target is a real failed
+/// attempt on the current version, a missing/invalid target is left alone
+/// conservatively, and a retained journal (for example after an incomplete
+/// rollback) always blocks cleanup so backups and recovery state are never
+/// silently discarded.
+func shouldClearStaleFailedUpdateStatus(
+    phase: AppUpdatePhase,
+    targetVersion: String?,
+    currentAppVersion: String?,
+    hasJournal: Bool
+) -> Bool {
+    guard phase == .failed, !hasJournal else { return false }
+    guard let target = normalizedAppVersion(targetVersion),
+          let current = normalizedAppVersion(currentAppVersion) else { return false }
+    return !isNewerAppVersion(target, than: current)
 }
 
 // MARK: - Stale Tailbar.app process recovery after an update
