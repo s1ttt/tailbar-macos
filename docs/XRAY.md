@@ -4,7 +4,8 @@ Tailbar embeds Xray-core v26.11.9 (MPL-2.0) as the outer tunnel: Xray TUN is
 the underlay, and Tailscale runs on top of it (or directly through the local
 network when Xray is disabled). This document covers the embedded binary,
 helper IPC, `XraySupervisor`, the PR7 network guard / routing / fail-closed
-layer and DNS behavior. The UI hookup is handled separately (PR6).
+layer and DNS behavior. The app's **Xray** section and menu-bar submenu
+provide the profile/subscription, HWID, ping and TUN on/off UI (v0.10.0).
 
 ## Embedded binary and licensing
 

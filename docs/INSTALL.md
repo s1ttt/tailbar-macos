@@ -17,6 +17,9 @@ tested shell workers:
   tailscaled supervision/proxy logic.
 - `Contents/Resources/Helper/tailscale-watchdog.sh` — existing tested
   route/DNS watchdog logic.
+- `Contents/Library/HelperTools/xray`, `geoip.dat` and `geosite.dat` — pinned
+  Xray-core v26.11.9 binary and geodata, installed alongside the helper; the
+  MPL-2.0 license is at `Contents/Resources/Licenses/Xray-LICENSE`.
 
 The installers copy the helper binary and workers to a root-owned directory
 `/Library/PrivilegedHelperTools/app.tailbar.helper/` and register **one**
@@ -45,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 The script downloads `Tailbar.app`, verifies its SHA-256 and code signature,
 installs it in `/Applications`, removes/migrates legacy root LaunchDaemons,
 old `/usr/local/libexec/tailbar` scripts, and any previous helper (with `sudo`),
-then copies the embedded helper into
+then copies the embedded helper, `xray` binary and geodata into
 `/Library/PrivilegedHelperTools/app.tailbar.helper/`, installs and starts the
 single `app.tailbar.helperd` LaunchDaemon, and launches Tailbar. The old
 `--with-services` flag is accepted for compatibility but is a deprecated no-op:
@@ -65,13 +68,13 @@ the helper is embedded in the app and installed by this script.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.9.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.9.0-macos-arm64.zip.sha256
-   unzip Tailbar-v0.9.0-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.0-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.0-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -106,7 +109,11 @@ codesign --verify --deep --strict Tailbar.app
 
 `build.sh` compiles the app and `TailbarHelper`, embeds the two shell scripts
 and the `app.tailbar.helperd.plist` template under `Contents/Resources/Helper/`,
-and signs the helper before signing the app. By default it uses ad-hoc signing
+fetches the pinned Xray-core v26.11.9 archive with `scripts/fetch-xray.sh`
+(SHA-256 verified, cached in `.build/xray/`), embeds `xray`, `geoip.dat`,
+`geosite.dat` and the Xray license under `Contents/Library/HelperTools/` /
+`Contents/Resources/Licenses/`, and signs the helper and Xray before signing
+the app. By default it uses ad-hoc signing
 (`-`), which is sufficient for the LaunchDaemon helper. Optionally pass
 `CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh`
 to sign with a real identity for distribution.
@@ -182,8 +189,8 @@ and the root-owned helper directory
 `/Library/PrivilegedHelperTools/app.tailbar.helper/`; the old two shell
 LaunchDaemons and `/usr/local/libexec/tailbar` are never recreated.
 
-Logs remain at `/var/log/tailbar-tailscaled.log` and
-`/var/log/tailbar-route-watchdog.log`.
+Logs remain at `/var/log/tailbar-tailscaled.log`,
+`/var/log/tailbar-route-watchdog.log` and `/var/log/tailbar-xray.log`.
 
 ## Diagnose and roll back
 

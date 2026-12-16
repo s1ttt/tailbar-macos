@@ -5,21 +5,24 @@
 [![Build](https://github.com/s1ttt/tailbar-macos/actions/workflows/build.yml/badge.svg)](https://github.com/s1ttt/tailbar-macos/actions/workflows/build.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
-**An unofficial menu bar app for the Homebrew `tailscaled` daemon.**
-Connect to a tailnet, browse devices, select an exit node, and see whether a
-local INCY or Happ bootstrap proxy is available. Tailbar also keeps the
-network working across sleep, network changes and VPN client restarts.
+**A menu bar app for Tailscale and a built-in Xray client.**
+Connect to a tailnet through the Homebrew `tailscaled` daemon, browse devices,
+select an exit node, and now also run Xray-core as an outer TUN tunnel with
+subscriptions, server management and proxy-verified ping. Tailbar also keeps
+the network working across sleep, network changes and VPN client restarts.
 Built for Apple Silicon and macOS 15 or later.
 
 > [!IMPORTANT]
-> Tailbar is independent of Tailscale, INCY, and Happ. It does not ship
-> a VPN engine, a VLESS/Trojan client, or Tailscale credentials. It controls a
-> separately installed Homebrew `tailscaled` through
-> `/var/run/tailscaled.socket`. The official Tailscale macOS app is a different
-> client and is not controlled by this interface.
+> Tailbar is independent of Tailscale, XTLS/Xray-core, INCY, and Happ. It
+> controls a separately installed Homebrew `tailscaled` through
+> `/var/run/tailscaled.socket` and embeds the unmodified Xray-core v26.11.9
+> (MPL-2.0) binary with its license. It does not ship subscriptions, proxy
+> credentials, or Tailscale credentials. The official Tailscale macOS app is a
+> different client and is not controlled by this interface.
 
 [Русская версия](docs/README.ru.md) · [Installation](docs/INSTALL.md) ·
-[Networking and limitations](docs/NETWORKING.md) · [Changelog](CHANGELOG.md)
+[Xray architecture](docs/XRAY.md) · [Networking and limitations](docs/NETWORKING.md) ·
+[Changelog](CHANGELOG.md)
 
 ## What you get
 
@@ -27,52 +30,96 @@ Built for Apple Silicon and macOS 15 or later.
   when connected, add a top dot when an exit node carries your traffic (a
   ring if it does not answer), show a ring in the middle on a health warning,
   and build up dot by dot while connecting. All dots dim means disconnected.
-- A three-column window with devices, search, exit
-  nodes, account state, settings, and diagnostics.
+- A three-column window with Tailscale devices, search, exit nodes, account
+  state, **Xray** profiles/subscriptions, settings, diagnostics, and the
+  Xray section.
 - A colored **top-left dot** on the menu bar glyph: amber means the
   INCY/Happ app is running without a detected local proxy; green means a local
   TCP listener is available. The Dock icon has a permanent green identity dot.
 - **Sleep and wake** (on by default): Tailscale is stopped before the Mac
-  sleeps. After wake, Tailbar waits for Wi-Fi and INCY/Happ, then reconnects
-  with the same exit node, so a lid close no longer breaks the network.
+  sleeps. After wake, Tailbar waits for Wi-Fi, INCY/Happ and (when active) the
+  Xray TUN, then reconnects with the same exit node, so a lid close no longer
+  breaks the network.
 - **Network health and repair** (on by default): if Wi-Fi is up but the
   internet is not, Tailbar finds out why and fixes it the way you would by
   hand: stop Tailscale, restart Wi-Fi, restore Tailscale. Typical causes are a
   missing default route, a route into a dead tunnel, stale DNS, or a stuck
   exit node. **Reconnect Tailscale** and **Repair Network** are also in the
-  menu.
+  menu. An active Xray TUN is treated as a client tunnel (repair does not
+  bounce Wi-Fi while it is up).
 - Automatic connection without a local proxy when none is detected. Tailbar's
   single embedded background helper runs `tailscaled` with a detected HTTP
   CONNECT proxy on `127.0.0.1:10808`, `:10809`, or `:10820` and falls back to no
   local proxy when those listeners disappear.
+- **Built-in Xray-core v26.11.9:** VLESS (including REALITY and Vision), VMess,
+  Trojan, Shadowsocks, Hysteria2, SOCKS5 and HTTP; TCP, WebSocket, gRPC,
+  HTTPUpgrade and XHTTP transports; `geoip:` / `geosite:` routing with
+  `geoip.dat` / `geosite.dat` bundled next to the binary. Runs TUN mode as the
+  outer tunnel (with Tailscale on top or a Tailscale exit node inside it);
+  SOCKS5/HTTP proxy inbounds exist in the config builder, while a system proxy
+  mode is not exposed in the UI yet.
+- **Subscriptions and servers:** add multiple subscription URLs (base64, plain
+  URI list or Xray JSON), read `subscription-userinfo` traffic/expiry data and
+  `Profile-Update-Interval` / `Profile-Title` headers, refresh manually or
+  automatically on the subscription interval, and import share URIs, Xray
+  JSON, `.json`/`.txt` files or clipboard text. Pasting a subscription URL in
+  the import box creates a subscription. The server list has search and
+  sorting by name, protocol, subscription or ping.
+- **HWID headers:** a **Send HWID** toggle sends a stable per-install device ID
+  as `X-HWID` plus `X-Device-OS`, `X-Ver-OS` and `X-Device-Model` headers for
+  panels with device limits. Refresh the subscription after changing it.
+- **Ping via Proxy GET:** tests each server through its own temporary Xray
+  outbound with two HTTP GETs over a keepalive connection; the best time wins.
+  The test URL and concurrency (default 10 at once, 1–50) are configurable;
+  only HTTP 2xx counts and redirects are not followed.
+- **Xray TUN networking:** a fail-closed pf anchor
+  (`com.apple/tailbar-xray-failclosed`) blocks direct physical egress while
+  Xray is enabled, including during startup, crash or restart; routes,
+  markers and DNS are cleaned up on stop, quit, helper exit and wake. The
+  watchdog handles the Xray TUN appearing or disappearing and restarting
+  `tailscaled` into Xray route mode.
 - The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
-  **INCY TUN + Tailscale exit node**, and **Happ TUN + exit node** setups. The
-  installer places this **one** embedded root helper as a single LaunchDaemon
-  (`app.tailbar.helperd`), which runs both supervised shell workers as child
-  processes. One helper background item appears in
-  **System Settings → General → Login Items & Extensions → Allow in Background**
-  instead of the old two `.sh` document icons. This helper path is IPv4-only.
+  **INCY TUN + Tailscale exit node**, **Happ TUN + exit node** and Xray TUN
+  setups. The installer places this **one** embedded root helper as a single
+  LaunchDaemon (`app.tailbar.helperd`), which runs both supervised shell
+  workers as child processes and controls Xray over a root-owned Unix socket.
+  One helper background item appears in **System Settings → General → Login
+  Items & Extensions → Allow in Background** instead of the old two `.sh`
+  document icons.
 
 The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
+**v0.10.0 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+imports are not supported (share URIs and Xray JSON are); the app UI runs
+Xray in TUN mode and has no system proxy mode yet; ping is not available for
+imported raw Xray JSON configs.
+The legacy route helper and Xray exit-node redirection are IPv4-centric for
+exit-node traffic; the pf anchor relies on the stock `/etc/pf.conf`
+`anchor "com.apple/*"` wildcard. See [Xray architecture](docs/XRAY.md) and
+[Networking](docs/NETWORKING.md) for details.
+
 ## Quick start
+
+Requires **Apple Silicon** and **macOS 15+**, plus Homebrew `tailscale`.
 
 ### One-line install from GitHub Releases (recommended)
 
-Install `Tailbar.app` (and Homebrew `tailscale` if missing):
+Install or upgrade `Tailbar.app` (and Homebrew `tailscale` if missing):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
 ```
 
-The installer embeds one helper inside `Tailbar.app` and installs it as the
-single root LaunchDaemon `app.tailbar.helperd` (root-owned copy in
-`/Library/PrivilegedHelperTools/app.tailbar.helper/`, requiring `sudo` during
-install/upgrade). Legacy two-script LaunchDaemons are removed automatically.
-There is no separate services download; `--with-services` is accepted as a
-deprecated compatibility alias.
+The installer asks for **`sudo`** once to replace the single root LaunchDaemon
+`app.tailbar.helperd` (root-owned copy in
+`/Library/PrivilegedHelperTools/app.tailbar.helper/` including `TailbarHelper`,
+`xray`, geodata and the two shell workers). Legacy two-script LaunchDaemons
+are removed automatically. There is no separate services download;
+`--with-services` is accepted as a deprecated compatibility alias. Upgrading
+preserves existing settings, Tailscale state, exit-node preferences and Xray
+profiles/subscriptions.
 
 ### Manual DMG / ZIP install
 
@@ -84,9 +131,10 @@ deprecated compatibility alias.
    so the helper LaunchDaemon is installed too. The app UI alone cannot modify
    root routes or start root `tailscaled`.
 3. Open **Tailbar**; **Settings → Background helper** / **Diagnostics** shows
-   the helper state. Legacy two-script LaunchDaemons are removed by the
-   installer automatically. Turn on the connection, complete Tailscale sign-in
-   if prompted, and select an exit node if desired.
+   the helper state. Turn on the Tailscale connection, complete sign-in if
+   prompted, and select an exit node if desired. For Xray, open the **Xray**
+   section to add a subscription or import a share URI/JSON config, then turn
+   Xray on.
 
 Upgrading from **Tailnet Bridge 0.5** (`TailscaleMenuBar.app`)? Remove the old
 app and turn **Launch at login** on again; see
@@ -106,13 +154,16 @@ verification, source builds, helper status, and uninstall instructions.
 ```mermaid
 flowchart LR
     UI["Tailbar<br/>menu bar and window"] -->|local CLI + pinned socket| TS["Homebrew tailscaled"]
-    UI -->|Helper status| Helper["single root LaunchDaemon: app.tailbar.helperd"]
+    UI -->|helper IPC status + Xray config| Helper["single root LaunchDaemon: app.tailbar.helperd"]
     Helper -->|child: tailscaled-wrapper.sh| Wrapper["bootstrap supervisor"]
     Helper -->|child: tailscale-watchdog.sh| Watchdog["route / DNS watchdog"]
+    Helper -->|xray run| Xray["Xray TUN / proxy"]
     Wrapper -->|starts with HTTP_PROXY if available| TS
     Client["INCY / Happ<br/>optional subscription client"] -->|local HTTP CONNECT listener| Wrapper
     TS -->|tailnet / exit node| Net["Your tailnet"]
-    Watchdog -->|IPv4 /1 routes, scoped routes, DNS| Routes["macOS routing table"]
+    TS -->|underlay through Xray TUN when Xray is on| Xray
+    Xray --> Internet["Internet / proxy server"]
+    Watchdog -->|IPv4 /1 routes, scoped routes, DNS, pf fail-closed| Routes["macOS routing table + pf"]
     TS --> Routes
     UI -.->|"sleep / repair: stop, then restore"| TS
     UI -.->|"repair: restart Wi-Fi"| WiFi["Wi-Fi"]
@@ -120,35 +171,43 @@ flowchart LR
 
 Tailbar reads status and runs Tailscale commands: the ones you choose, plus
 stopping Tailscale before sleep and restoring it afterwards. When network
-repair is on, it may also restart Wi-Fi. The UI never changes routes itself
+repair is on, it may also restart Wi-Fi. The UI itself never changes routes
 and needs no administrator rights. The embedded `TailbarHelper` is the only
-root background item: the installer copies it and both tested shell scripts
-from the app bundle into `/Library/PrivilegedHelperTools/app.tailbar.helper/`
-and starts the single `app.tailbar.helperd` LaunchDaemon. It appends their logs
-to `/var/log/tailbar-tailscaled.log` and
-`/var/log/tailbar-route-watchdog.log`, and stops them cleanly on
-`SIGTERM`/unload. See its state in **Settings → Background helper** or
-**Diagnostics** (enabled, installed but not running, not installed, or error). Closing the window keeps the interface in
-the menu bar. **Quit** disconnects Tailscale (`tailscale down`) and exits
-Tailbar; with `TAILBAR_FOLLOW_APP=1` (default in the installed helper plist), the
-wrapper also stops `tailscaled` until Tailbar is opened again. Review helper
-behavior in [Networking](docs/NETWORKING.md).
+root background item: the installer copies it, the embedded `xray` binary
+with geodata, the worker scripts and the plist from the app bundle into
+`/Library/PrivilegedHelperTools/app.tailbar.helper/` and starts the single
+`app.tailbar.helperd` LaunchDaemon. It appends logs to
+`/var/log/tailbar-tailscaled.log`, `/var/log/tailbar-route-watchdog.log` and
+`/var/log/tailbar-xray.log`, and stops everything cleanly on `SIGTERM`/unload.
+See its state in **Settings → Background helper** or **Diagnostics** (enabled,
+installed but not running, not installed, or error). Closing the window keeps
+the interface in the menu bar. **Quit** disconnects Tailscale
+(`tailscale down`), stops Xray and exits Tailbar; with
+`TAILBAR_FOLLOW_APP=1` (default in the installed helper plist), the wrapper
+also stops `tailscaled` until Tailbar is opened again. Review helper behavior
+in [Networking](docs/NETWORKING.md) and [Xray architecture](docs/XRAY.md).
 
 ## Privacy and scope
 
 This repository contains synthetic examples only. The release app does not
 bundle subscriptions, auth keys, tailnet data, route dumps, or any part of
-the official Tailscale app. It reads account and device details from
-your local daemon to display them; Tailscale itself handles authentication and
-network traffic. There is no project-specific analytics or telemetry endpoint.
-The automatic network repair checks reachability with an HTTP request to
-`captive.apple.com`, the URL macOS itself probes; turning that setting off
-stops it.
+the official Tailscale app. User-added Xray profiles, subscription URLs and
+their credentials are stored locally in the app's support directory and sent
+only to the endpoints you configure; subscription URLs and credentials are
+never logged. The per-install HWID is generated locally and only sent when
+**Send HWID** is enabled. Tailscale itself handles Tailscale authentication;
+Xray handles proxied traffic. There is no project-specific analytics or
+telemetry endpoint. The automatic network repair checks reachability with an
+HTTP request to `captive.apple.com`, the URL macOS itself probes; Xray ping
+requests go only to a configurable test URL (default
+`https://www.gstatic.com/generate_204`). Turning those features off stops the
+requests.
 
 The source is [BSD-3-Clause](LICENSE). Tailbar's code and artwork are its
 own: the menu bar glyph and the Dock icon are drawn in code
 (`TailbarGlyph`, `Resources/GenerateAppIcon.swift`), and the app neither
-bundles nor reads any other app's images. See
+bundles nor reads any other app's images. It embeds the unmodified
+Xray-core v26.11.9 binary, geodata and MPL-2.0 license text; see
 [Third-party notices](THIRD_PARTY_NOTICES.md).
 
 Tailscale is a trademark of Tailscale Inc. INCY and Happ belong to their
@@ -159,6 +218,8 @@ or endorsed by any of them.
 ## Build and contribute
 
 ```sh
+bash -n build.sh install.sh install-release.sh scripts/fetch-xray.sh \
+  tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
 ./build.sh
 ./Tailbar.app/Contents/MacOS/Tailbar --self-test
 codesign --verify --deep --strict Tailbar.app
@@ -166,10 +227,14 @@ codesign --verify --deep --strict Tailbar.app
 
 The build requires Xcode Command Line Tools on Apple Silicon macOS 15+. It
 compiles the app and `TailbarHelper`, embeds both tested shell scripts and the
-single LaunchDaemon plist under `Contents/Resources/Helper/`, and signs the
-helper and app. Ad-hoc signing (`CODESIGN_IDENTITY=-`) is the default and is
-sufficient; pass `CODESIGN_IDENTITY="Developer ID Application: ..."` if you
-want a custom signature for distribution.
+single LaunchDaemon plist under `Contents/Resources/Helper/`, fetches the
+pinned Xray-core v26.11.9 archive with SHA-256 verification (cached in
+`.build/xray/`), embeds `xray`, `geoip.dat`, `geosite.dat` and the Xray license,
+and signs the helper, Xray binary and app. Ad-hoc signing
+(`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
+`CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
+signature for distribution. Self-tests cover the app and Xray layers (448
+passing checks in v0.10.0) without modifying routes, DNS, pf or VPN settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs
 `Tailbar.app` in `/Applications`, removes legacy LaunchDaemons/scripts if
