@@ -148,8 +148,19 @@ EOF
 }
 exact_half_if() {
   local dest
-  case "$1" in 0.0.0.0/1) dest=0/1 ;; 128.0.0.0/1) dest=128.0/1 ;; *) return 1 ;; esac
-  /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" '$1 == dest {print $4; exit}'
+  case "$1" in
+    0.0.0.0/1)
+      # macOS netstat prints the 0.0.0.0/1 destination as `default` (with a
+      # link# gateway). Probe an address only covered by that half so we do
+      # not confuse it with the real 0.0.0.0/0 default route.
+      /sbin/route -n get 0.0.0.1 2>/dev/null | awk '/interface:/{print $2; exit}'
+      ;;
+    128.0.0.0/1)
+      dest=128.0/1
+      /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" '$1 == dest {print $4; exit}'
+      ;;
+    *) return 1 ;;
+  esac
 }
 has_scoped_default() {
   local iface="$1"
@@ -453,8 +464,11 @@ physical_unscoped_default_exists() {
 }
 
 unscoped_default_via_if() {
+  # macOS reports routes installed with `-interface` as interface-scoped
+  # (I flag) even when they serve as the tunnel default; accept either form
+  # to avoid re-adding the default route on every watchdog tick.
   /usr/sbin/netstat -rn -f inet | awk -v iface="$1" '
-    $1 == "default" && $3 !~ /I/ && $4 == iface {found=1}
+    $1 == "default" && $4 == iface {found=1}
     END {exit !found}'
 }
 
