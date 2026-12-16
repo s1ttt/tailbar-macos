@@ -121,4 +121,223 @@ func runAppUpdateSelfTests() {
     check(TailbarUpdateConstants.appBundlePath == "/Applications/Tailbar.app" &&
           TailbarUpdateConstants.latestReleaseAPI.absoluteString == "https://api.github.com/repos/s1ttt/tailbar-macos/releases/latest",
           "updater targets the official Tailbar GitHub releases")
+
+    // Helper bundle installation planning: all regular files, subdirectories,
+    // executable/data modes, explicit plist destination, required core checks
+    // and rejection of symlinks/unsafe paths.
+    func baseHelperEntries() -> [HelperBundleEntry] {
+        [
+            HelperBundleEntry(area: .helperTools, relativePath: "TailbarHelper", kind: .regularFile, isExecutable: true),
+            HelperBundleEntry(area: .helperTools, relativePath: "xray", kind: .regularFile, isExecutable: true),
+            HelperBundleEntry(area: .helperTools, relativePath: "geoip.dat", kind: .regularFile, isExecutable: false),
+            HelperBundleEntry(area: .helperTools, relativePath: "geosite.dat", kind: .regularFile, isExecutable: false),
+            HelperBundleEntry(area: .helperResources, relativePath: "tailscaled-wrapper.sh", kind: .regularFile, isExecutable: true),
+            HelperBundleEntry(area: .helperResources, relativePath: "tailscale-watchdog.sh", kind: .regularFile, isExecutable: true),
+            HelperBundleEntry(area: .helperResources, relativePath: "app.tailbar.helperd.plist", kind: .regularFile, isExecutable: false),
+        ]
+    }
+    do {
+        let plan = try planHelperInstall(entries: baseHelperEntries(),
+                                         helperDirectoryPath: "/Library/PrivilegedHelperTools/app.tailbar.helper",
+                                         helperPlistPath: "/Library/LaunchDaemons/app.tailbar.helperd.plist")
+        check(plan.count == 7, "helper planner maps all seven core files")
+        check(plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/TailbarHelper" && $0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/Resources/tailscaled-wrapper.sh" && $0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/geoip.dat" && !$0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/LaunchDaemons/app.tailbar.helperd.plist" && !$0.isExecutable } &&
+              !plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/Resources/app.tailbar.helperd.plist" },
+              "helper planner puts plist template only in LaunchDaemons and preserves modes")
+    } catch {
+        check(false, "helper planner rejected valid core bundle: \(error.localizedDescription)")
+    }
+    do {
+        var entries = baseHelperEntries()
+        entries.append(HelperBundleEntry(area: .helperTools, relativePath: "future-tool", kind: .regularFile, isExecutable: true))
+        entries.append(HelperBundleEntry(area: .helperTools, relativePath: "data/extra.dat", kind: .regularFile, isExecutable: false))
+        entries.append(HelperBundleEntry(area: .helperTools, relativePath: "data", kind: .directory, isExecutable: false))
+        entries.append(HelperBundleEntry(area: .helperResources, relativePath: "future-worker.sh", kind: .regularFile, isExecutable: true))
+        entries.append(HelperBundleEntry(area: .helperResources, relativePath: "nested", kind: .directory, isExecutable: false))
+        entries.append(HelperBundleEntry(area: .helperResources, relativePath: "nested/helper.json", kind: .regularFile, isExecutable: false))
+        let plan = try planHelperInstall(entries: entries,
+                                         helperDirectoryPath: "/Library/PrivilegedHelperTools/app.tailbar.helper",
+                                         helperPlistPath: "/Library/LaunchDaemons/app.tailbar.helperd.plist")
+        check(plan.count == 11 &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/future-tool" && $0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/data/extra.dat" && !$0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/Resources/future-worker.sh" && $0.isExecutable } &&
+              plan.contains { $0.destinationPath == "/Library/PrivilegedHelperTools/app.tailbar.helper/Resources/nested/helper.json" && !$0.isExecutable },
+              "helper planner installs future helper files and subdirectories preserving modes")
+    } catch {
+        check(false, "helper planner rejected valid future helper files: \(error.localizedDescription)")
+    }
+    let symlinkEntries = baseHelperEntries() + [HelperBundleEntry(area: .helperTools, relativePath: "link", kind: .symlink, isExecutable: false)]
+    do {
+        _ = try planHelperInstall(entries: symlinkEntries, helperDirectoryPath: "/h", helperPlistPath: "/p")
+        check(false, "helper planner must reject symlinks")
+    } catch let error as HelperInstallPlanError {
+        check(error == .symlinkNotAllowed("Contents/Library/HelperTools/link"), "helper planner rejects symlink entries")
+    } catch { check(false, "helper planner symlink rejection threw unexpected error") }
+    for badPath in ["/etc/passwd", "../escape", "a/../../b", "a//b", "./x", "a/\u{1}b"] {
+        let badEntries = baseHelperEntries() + [HelperBundleEntry(area: .helperTools, relativePath: badPath, kind: .regularFile, isExecutable: false)]
+        do {
+            _ = try planHelperInstall(entries: badEntries, helperDirectoryPath: "/h", helperPlistPath: "/p")
+            check(false, "helper planner must reject unsafe path \(badPath)")
+        } catch is HelperInstallPlanError {
+            check(true, "helper planner rejects unsafe path \(badPath)")
+        } catch { check(false, "helper planner unsafe path threw unexpected error") }
+    }
+    let missingCore = baseHelperEntries().filter { $0.relativePath != "geoip.dat" }
+    do {
+        _ = try planHelperInstall(entries: missingCore, helperDirectoryPath: "/h", helperPlistPath: "/p")
+        check(false, "helper planner must reject missing required core file")
+    } catch let error as HelperInstallPlanError {
+        check(error == .requiredFileMissing("Contents/Library/HelperTools/geoip.dat"),
+              "helper planner rejects bundle missing required core file")
+    } catch { check(false, "helper planner missing core threw unexpected error") }
+    var nonExec = baseHelperEntries()
+    nonExec[0] = HelperBundleEntry(area: .helperTools, relativePath: "TailbarHelper", kind: .regularFile, isExecutable: false)
+    do {
+        _ = try planHelperInstall(entries: nonExec, helperDirectoryPath: "/h", helperPlistPath: "/p")
+        check(false, "helper planner must reject non-executable required helper")
+    } catch let error as HelperInstallPlanError {
+        check(error == .requiredFileNotExecutable("Contents/Library/HelperTools/TailbarHelper"),
+              "helper planner rejects non-executable required helper")
+    } catch { check(false, "helper planner executable check threw unexpected error") }
+
+    // Durable journal/recovery classification.
+    check(classifyUpdateRecovery(phase: .installing, targetVersion: "0.10.2", currentAppVersion: "0.10.1",
+                                  requiredFilesPresent: false, hasJournal: true) == .recoverFromJournal,
+          "active install phase with journal triggers recovery rollback")
+    check(classifyUpdateRecovery(phase: .downloading, targetVersion: "0.10.2", currentAppVersion: "0.10.1",
+                                  requiredFilesPresent: false, hasJournal: false) == .interrupted("Update was interrupted before completion"),
+          "active phase without journal is marked interrupted/failed")
+    check(classifyUpdateRecovery(phase: .restartingHelper, targetVersion: "0.10.2", currentAppVersion: "0.10.2",
+                                  requiredFilesPresent: true, hasJournal: true) == .finalizeInstalled,
+          "restarting-helper finalizes to installed when app version matches and files are present")
+    if case .rollbackRestarting(let reason) = classifyUpdateRecovery(phase: .restartingHelper, targetVersion: "0.10.2",
+                                                                     currentAppVersion: "0.10.1",
+                                                                     requiredFilesPresent: true, hasJournal: true) {
+        check(reason.contains("0.10.1") && reason.contains("0.10.2"),
+              "restarting-helper rolls back when installed app version does not match target")
+    } else {
+        check(false, "restarting-helper version mismatch must request rollback")
+    }
+    if case .rollbackRestarting = classifyUpdateRecovery(phase: .restartingHelper, targetVersion: "0.10.2",
+                                                         currentAppVersion: "0.10.2",
+                                                         requiredFilesPresent: false, hasJournal: true) {
+        check(true, "restarting-helper rolls back when helper files are incomplete")
+    } else {
+        check(false, "restarting-helper missing helper files must request rollback")
+    }
+    check(classifyUpdateRecovery(phase: .installed, targetVersion: "0.10.2", currentAppVersion: "0.10.2",
+                                  requiredFilesPresent: true, hasJournal: false) == .none,
+          "installed/failed/idle statuses are left alone on startup")
+
+    let journal = UpdateTransactionJournal(
+        schemaVersion: 1, targetVersion: "0.10.2",
+        workDir: "/tmp/work-abc",
+        backupAppPath: "/tmp/Tailbar.app.backup-update-20261216-120000-ab12cd34",
+        appExistedBefore: true,
+        helperBackups: [UpdateTransactionRecord(destinationPath: "/tmp/helper/TailbarHelper",
+                                               backupPath: "/tmp/work-abc/helper-backup/0-TailbarHelper",
+                                               existedBefore: true)],
+        plistPath: "/tmp/helperd.plist", plistChanged: false, phase: .installing, startedAt: 1
+    )
+    let journalData = try! JSONEncoder().encode(journal)
+    check((try? JSONDecoder().decode(UpdateTransactionJournal.self, from: journalData)) == journal,
+          "update transaction journal Codable round-trips")
+    check(updateJournalPath(forStatusPath: "/Library/Application Support/Tailbar/update/status.json")
+            == "/Library/Application Support/Tailbar/update/journal.json",
+          "journal path lives next to status.json")
+
+    // In-app backup retention and stale work directory cleanup names.
+    let backupNames = [
+        "Tailbar.app",
+        "Tailbar.app.backup-20261216-120000",
+        "Tailbar.app.backup-update-20261216-120000-aaaaaaaa",
+        "Tailbar.app.backup-update-20261216-130000-bbbbbbbb",
+        "Tailbar.app.backup-update-20261216-140000-cccccccc",
+        "Other.app.backup-update-20261216-150000-dddddddd",
+        "custom-backup",
+    ]
+    check(inAppBackupPruneCandidates(existingNames: backupNames, appName: "Tailbar.app") ==
+            ["Tailbar.app.backup-update-20261216-120000-aaaaaaaa"],
+          "backup pruning removes only old in-app backup-update-* bundles, keeping the newest two")
+    check(inAppBackupPruneCandidates(existingNames: ["Tailbar.app.backup-20261216-120000"], appName: "Tailbar.app").isEmpty,
+          "backup pruning never touches installer/user backups with other names")
+    check(makeInAppBackupAppPath(appBundlePath: "/Applications/Tailbar.app",
+                                 timestamp: "20261216-120000", token: "ab12cd34")
+            == "/Applications/Tailbar.app.backup-update-20261216-120000-ab12cd34",
+          "new in-app backup name has timestamp and random token")
+    check(staleWorkDirectoryNames(existingNames: ["work-a", "work-b", "other", "work-"], excluding: "work-b")
+            == ["work-", "work-a"],
+          "stale work directory cleanup matches only work-* entries and excludes current")
+    check(TailbarUpdateConstants.maxArchiveBytes == 200 * 1024 * 1024 &&
+          TailbarUpdateConstants.maxMetadataBytes == 1024 * 1024 &&
+          TailbarUpdateConstants.maxArchiveBytes > 17 * 1024 * 1024 &&
+          TailbarUpdateConstants.updatePollDeadlineSeconds > 700,
+          "download limits accept the ~17 MB release and polling deadline exceeds worst-case helper time")
+
+    // Code signature identity parsing/validation (ad-hoc accepted; Developer ID consistency checked).
+    let adHocApp = parseCodesignDetails("Identifier=app.tailbar.menubar\nTeamIdentifier=not set\nSignature=adhoc\n")
+    let adHocHelper = parseCodesignDetails("Identifier=app.tailbar.helper\nTeamIdentifier=not set\nSignature=adhoc\n")
+    let adHocXray = parseCodesignDetails("Identifier=app.tailbar.xray\nTeamIdentifier=not set\nSignature=adhoc\n")
+    check(adHocApp.identifier == "app.tailbar.menubar" && adHocApp.isAdHoc && adHocApp.teamIdentifier == nil,
+          "codesign details parser reads ad-hoc identifier/team")
+    do {
+        try validateCodeSignatureIdentities(app: adHocApp, helper: adHocHelper, xray: adHocXray)
+        check(true, "ad-hoc app/helper/xray signatures with matching identifiers pass")
+    } catch { check(false, "ad-hoc signatures should pass: \(error.localizedDescription)") }
+    var wrongHelper = adHocHelper
+    wrongHelper.identifier = "app.tailbar.wrong"
+    do {
+        try validateCodeSignatureIdentities(app: adHocApp, helper: wrongHelper, xray: adHocXray)
+        check(false, "wrong helper identifier must be rejected")
+    } catch let error as CodeSignatureIdentityError {
+        check(error == .wrongIdentifier(component: "TailbarHelper", expected: "app.tailbar.helper", actual: "app.tailbar.wrong"),
+              "codesign validation rejects wrong helper identifier")
+    } catch { check(false, "wrong identifier threw unexpected error") }
+    let devApp = parseCodesignDetails("Identifier=app.tailbar.menubar\nTeamIdentifier=TEAM123456\nAuthority=Developer ID Application: Example (TEAM123456)\n")
+    let devHelper = parseCodesignDetails("Identifier=app.tailbar.helper\nTeamIdentifier=TEAM123456\nAuthority=Developer ID Application: Example (TEAM123456)\n")
+    let devXray = parseCodesignDetails("Identifier=app.tailbar.xray\nTeamIdentifier=TEAM123456\nAuthority=Developer ID Application: Example (TEAM123456)\n")
+    do {
+        try validateCodeSignatureIdentities(app: devApp, helper: devHelper, xray: devXray)
+        check(true, "Developer ID signatures with consistent TeamIdentifier/Authority pass")
+    } catch { check(false, "consistent Developer ID signatures should pass: \(error.localizedDescription)") }
+    let mixedXray = adHocXray
+    do {
+        try validateCodeSignatureIdentities(app: devApp, helper: devHelper, xray: mixedXray)
+        check(false, "mixed Developer ID and ad-hoc signatures must be rejected")
+    } catch is CodeSignatureIdentityError {
+        check(true, "codesign validation rejects mixed ad-hoc/Developer ID components")
+    } catch { check(false, "mixed signing threw unexpected error") }
+
+    // Helper update status adoption (launch/refresh while an update is running).
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .downloading, targetVersion: "0.10.2"),
+                                  installedVersion: "0.10.1")
+            == .adoptActive(phase: .downloading, targetVersion: "0.10.2", message: nil),
+          "app adopts an in-progress helper download after relaunch/refresh")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .restartingHelper, targetVersion: "0.10.2",
+                                                  message: "Installed Tailbar v0.10.2; restarting helper…"),
+                                  installedVersion: "0.10.1")
+            == .adoptActive(phase: .restartingHelper, targetVersion: "0.10.2",
+                            message: "Installed Tailbar v0.10.2; restarting helper…"),
+          "app adopts restarting-helper progress during helper restart")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .installed, targetVersion: "0.10.2"),
+                                  installedVersion: "0.10.2")
+            == .installedCurrent(targetVersion: "0.10.2"),
+          "installed status matching current app version resets/finishes update state")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .installed, targetVersion: "0.10.2"),
+                                  installedVersion: "0.10.1")
+            == .installedNeedsRelaunch(targetVersion: "0.10.2"),
+          "installed status for a newer target relaunches the old running app")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .installed, targetVersion: "0.10.0"),
+                                  installedVersion: "0.10.2")
+            == .installedCurrent(targetVersion: "0.10.2"),
+          "stale installed status older than the app resets instead of relaunching")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .failed, error: "checksum mismatch"),
+                                  installedVersion: "0.10.1") == .failed("checksum mismatch"),
+          "failed helper status surfaces its error in the app")
+    check(classifyAppUpdateStatus(AppUpdateStatus(phase: .idle), installedVersion: "0.10.1") == .ignore,
+          "idle helper status is ignored")
 }

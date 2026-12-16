@@ -101,6 +101,7 @@ extension AppDelegate {
             helperStatus.state = observed
             updateDashboard()
         }
+        syncAppUpdateWithHelper()
     }
 
     func openLoginItemsSettings() {

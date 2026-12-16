@@ -244,6 +244,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var startupRetryScheduled = false
     var daemonUpdate = DaemonUpdateState()
     var appUpdate = AppUpdateState()
+    var appUpdatePolling = false
+    var appUpdatePollGeneration = 0
+    var appUpdateStatusSyncInFlight = false
     var relaunchingForUpdate = false
     var helperStatus = HelperStatusPresentation()
     lazy var xrayManager = XrayManager()

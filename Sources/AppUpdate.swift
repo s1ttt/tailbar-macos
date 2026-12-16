@@ -50,7 +50,7 @@ struct AppUpdateState: Equatable {
 
 extension AppDelegate {
     func checkAppUpdate() {
-        guard !appUpdate.checking, !appUpdate.updating, !terminating else { return }
+        guard !appUpdate.checking, !appUpdate.updating, !terminating, !relaunchingForUpdate else { return }
         appUpdate.checking = true
         appUpdate.latestVersion = nil
         appUpdate.releasePageURL = nil
@@ -106,8 +106,39 @@ extension AppDelegate {
         }.resume()
     }
 
+    /// Queries the helper for an update that was already running when the app
+    /// launched/refreshed, so progress is adopted instead of starting a second
+    /// install or losing the state after a crash/relaunch.
+    func syncAppUpdateWithHelper() {
+        guard !terminating, !relaunchingForUpdate,
+              !appUpdate.updating, !appUpdatePolling,
+              !appUpdateStatusSyncInFlight else { return }
+        appUpdateStatusSyncInFlight = true
+        let client = XrayHelperClient(
+            socketPath: XrayHelperConstants.socketPath,
+            connectTimeout: 1,
+            responseTimeout: 3
+        )
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let status = try? client.updateStatus(timeout: 3)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.appUpdateStatusSyncInFlight = false
+                guard let status, !self.terminating, !self.relaunchingForUpdate,
+                      !self.appUpdate.updating, !self.appUpdatePolling else { return }
+                let decision = classifyAppUpdateStatus(status, installedVersion: self.appUpdate.installedVersion)
+                guard case .ignore = decision else {
+                    _ = self.handleHelperUpdateStatus(status, fallbackTarget: nil, client: client)
+                    return
+                }
+            }
+        }
+    }
+
     func installAppUpdate() {
-        guard !appUpdate.updating, !appUpdate.checking, !terminating,
+        guard !appUpdate.updating, !appUpdate.checking, !terminating, !relaunchingForUpdate,
+              !appUpdatePolling, !networkBusy, !commandInProgress, !loginInProgress,
+              !repairingNetwork, !daemonUpdate.updating,
               appUpdate.updateAvailable, let target = appUpdate.latestVersion else { return }
         guard Bundle.main.bundlePath == TailbarUpdateConstants.appBundlePath else {
             appUpdate.lastError = "In-app updates require Tailbar installed at /Applications/Tailbar.app"
@@ -125,89 +156,172 @@ extension AppDelegate {
             responseTimeout: 10
         )
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let initial: AppUpdateStatus
             do {
-                initial = try client.installUpdate(timeout: 10)
-            } catch {
+                let initial = try client.installUpdate(timeout: 10)
                 DispatchQueue.main.async { [weak self] in
-                    self?.finishAppUpdateFailure(error)
+                    guard let self, !self.terminating, !self.relaunchingForUpdate else { return }
+                    _ = self.handleHelperUpdateStatus(initial, fallbackTarget: target, client: client)
                 }
-                return
+            } catch {
+                // The helper may already be running an update (e.g. the app was
+                // restarted mid-update). Adopt that status instead of failing.
+                let existing = try? client.updateStatus(timeout: 5)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.terminating, !self.relaunchingForUpdate else { return }
+                    if let existing,
+                       case .adoptActive = classifyAppUpdateStatus(existing, installedVersion: self.appUpdate.installedVersion) {
+                        _ = self.handleHelperUpdateStatus(existing, fallbackTarget: target, client: client)
+                    } else {
+                        self.finishAppUpdateFailure(error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startAppUpdatePolling(client: XrayHelperClient) {
+        guard !appUpdatePolling else { return }
+        appUpdatePolling = true
+        appUpdatePollGeneration += 1
+        let generation = appUpdatePollGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let deadline = Date().addingTimeInterval(TailbarUpdateConstants.updatePollDeadlineSeconds)
+            var unreachableSince: Date?
+            var reachedTerminal = false
+            while Date() < deadline {
+                var cancelled = false
+                DispatchQueue.main.sync {
+                    guard let self else { cancelled = true; return }
+                    cancelled = self.terminating || self.relaunchingForUpdate
+                        || !self.appUpdatePolling
+                        || self.appUpdatePollGeneration != generation
+                }
+                if cancelled { reachedTerminal = true; break }
+                do {
+                    let status = try client.updateStatus(timeout: 5)
+                    unreachableSince = nil
+                    var terminal = false
+                    DispatchQueue.main.sync {
+                        guard let self, self.appUpdatePolling,
+                              self.appUpdatePollGeneration == generation,
+                              !self.terminating, !self.relaunchingForUpdate else {
+                            terminal = true
+                            return
+                        }
+                        terminal = self.handleHelperUpdateStatus(status, fallbackTarget: nil, client: nil)
+                    }
+                    if terminal {
+                        reachedTerminal = true
+                        break
+                    }
+                } catch {
+                    if unreachableSince == nil { unreachableSince = Date() }
+                    if let since = unreachableSince,
+                       Date().timeIntervalSince(since) > TailbarUpdateConstants.helperUnreachableTimeoutSeconds {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.appUpdatePolling,
+                                  self.appUpdatePollGeneration == generation,
+                                  self.appUpdate.updating, !self.relaunchingForUpdate else { return }
+                            self.appUpdatePolling = false
+                            self.finishAppUpdateFailure("Tailbar helper stopped responding during the update")
+                        }
+                        reachedTerminal = true
+                        break
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.appUpdatePolling,
+                              self.appUpdatePollGeneration == generation,
+                              self.appUpdate.updating, !self.relaunchingForUpdate else { return }
+                        let message = "Restarting Tailbar helper…"
+                        if self.appUpdate.progress != message {
+                            self.appUpdate.progress = message
+                            self.updateDashboard()
+                        }
+                    }
+                }
+                Thread.sleep(forTimeInterval: 0.7)
             }
             DispatchQueue.main.async { [weak self] in
-                self?.applyAppUpdateStatus(initial, target: target)
-            }
-            self?.pollAppUpdate(client: client, target: target)
-        }
-    }
-
-    private func pollAppUpdate(client: XrayHelperClient, target: String) {
-        let deadline = Date().addingTimeInterval(600)
-        var unreachableSince: Date?
-        while Date() < deadline {
-            do {
-                let status = try client.updateStatus(timeout: 5)
-                unreachableSince = nil
-                DispatchQueue.main.async { [weak self] in
-                    self?.applyAppUpdateStatus(status, target: target)
-                }
-                if status.phase == .installed || status.phase == .failed { return }
-            } catch {
-                if unreachableSince == nil { unreachableSince = Date() }
-                if let since = unreachableSince, Date().timeIntervalSince(since) > 60 {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.appUpdate.updating, !self.relaunchingForUpdate else { return }
-                        self.appUpdate.updating = false
-                        self.appUpdate.progress = ""
-                        self.appUpdate.lastError = "Tailbar helper stopped responding during the update"
-                        self.updateDashboard()
-                    }
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.appUpdate.updating, !self.relaunchingForUpdate else { return }
-                    let message = "Restarting Tailbar helper…"
-                    if self.appUpdate.progress != message {
-                        self.appUpdate.progress = message
-                        self.updateDashboard()
+                guard let self, self.appUpdatePollGeneration == generation else { return }
+                if self.appUpdatePolling {
+                    self.appUpdatePolling = false
+                    if !reachedTerminal && self.appUpdate.updating && !self.relaunchingForUpdate && !self.terminating {
+                        self.finishAppUpdateFailure(HelperAppUpdateError.timeout)
                     }
                 }
             }
-            Thread.sleep(forTimeInterval: 0.7)
-        }
-        DispatchQueue.main.async { [weak self] in
-            self?.finishAppUpdateFailure(HelperAppUpdateError.timeout)
         }
     }
 
-    private func applyAppUpdateStatus(_ status: AppUpdateStatus, target: String) {
-        guard appUpdate.updating, !relaunchingForUpdate else { return }
-        if let message = status.message, !message.isEmpty {
-            appUpdate.progress = message
-        }
-        if let version = status.targetVersion, !version.isEmpty {
-            appUpdate.latestVersion = version
-        }
-        switch status.phase {
-        case .failed:
+    /// Applies a status returned by installUpdate/updateStatus. Returns true
+    /// when the status is terminal (installed/failed) for the polling loop.
+    @discardableResult
+    private func handleHelperUpdateStatus(_ status: AppUpdateStatus,
+                                          fallbackTarget: String?,
+                                          client: XrayHelperClient?) -> Bool {
+        guard !terminating, !relaunchingForUpdate else { return true }
+        switch classifyAppUpdateStatus(status, installedVersion: appUpdate.installedVersion) {
+        case .ignore:
+            return false
+        case .adoptActive(let phase, let target, let message):
+            appUpdate.updating = true
+            if let message, !message.isEmpty {
+                appUpdate.progress = message
+            } else if appUpdate.progress.isEmpty {
+                appUpdate.progress = Self.defaultProgressMessage(for: phase)
+            }
+            if let target, !target.isEmpty {
+                appUpdate.latestVersion = target
+            } else if let fallbackTarget, !fallbackTarget.isEmpty {
+                appUpdate.latestVersion = fallbackTarget
+            }
+            appUpdate.lastError = nil
+            updateDashboard()
+            if let client { startAppUpdatePolling(client: client) }
+            return false
+        case .installedCurrent(let target):
             appUpdate.updating = false
             appUpdate.progress = ""
-            appUpdate.lastError = status.error ?? "Update failed"
+            appUpdate.lastError = nil
+            if let target { appUpdate.latestVersion = target }
             updateDashboard()
-        case .installed:
+            return true
+        case .installedNeedsRelaunch(let target):
+            appUpdate.updating = true
             appUpdate.progress = "Restarting Tailbar…"
+            appUpdate.latestVersion = target
+            appUpdate.lastError = nil
             updateDashboard()
             relaunchAfterAppUpdate()
-        default:
-            updateDashboard()
+            return true
+        case .failed(let message):
+            finishAppUpdateFailure(message)
+            return true
+        }
+    }
+
+    private static func defaultProgressMessage(for phase: AppUpdatePhase) -> String {
+        switch phase {
+        case .checking: return "Checking GitHub for the latest release…"
+        case .downloading: return "Downloading Tailbar…"
+        case .verifying: return "Verifying update…"
+        case .installing: return "Installing Tailbar…"
+        case .restartingHelper: return "Restarting Tailbar helper…"
+        case .idle: return ""
+        case .installed: return "Restarting Tailbar…"
+        case .failed: return "Update failed"
         }
     }
 
     private func finishAppUpdateFailure(_ error: Error) {
-        guard appUpdate.updating, !relaunchingForUpdate else { return }
+        finishAppUpdateFailure(error.localizedDescription)
+    }
+
+    private func finishAppUpdateFailure(_ rawMessage: String) {
+        guard !relaunchingForUpdate else { return }
         appUpdate.updating = false
         appUpdate.progress = ""
-        let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         appUpdate.lastError = message.isEmpty ? "Update failed" : message
         updateDashboard()
     }
@@ -222,6 +336,8 @@ extension AppDelegate {
             return
         }
         relaunchingForUpdate = true
+        appUpdatePollGeneration += 1
+        appUpdatePolling = false
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "sleep 1; /usr/bin/open -a /Applications/Tailbar.app"]

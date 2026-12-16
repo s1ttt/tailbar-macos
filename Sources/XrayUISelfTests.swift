@@ -638,6 +638,84 @@ func runXrayUISelfTests() {
         check(false, "Could not create auto-connect mock helper socket")
     }
 
+    // Auto-connect retry: helper unavailable at launch, then becomes reachable on refresh.
+    let retrySocketPath = "/private/tmp/tailbar-xray-ui-retry-\(UUID().uuidString).sock"
+    let retryStore = XrayStore(fileURL: tempStoreURL("autoconnect-retry"))
+    try! retryStore.save(XrayStoreData(profiles: [helperProfileA],
+                                       selectedProfileID: helperProfileA.id,
+                                       autoConnect: true))
+    let retryClient = XrayHelperClient(socketPath: retrySocketPath, connectTimeout: 1, responseTimeout: 3)
+    let retryManager = XrayManager(store: retryStore, client: retryClient)
+    retryManager.handleLaunch()
+    check(!retryManager.presentation.helperReachable && !retryManager.presentation.isOn,
+          "AutoConnect launch with unreachable helper stays pending without starting Xray")
+    let retryHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        switch request.action {
+        case .status:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .start:
+            return .success(id: request.id, status: XrayStatus(state: .running, pid: 6161, configId: helperProfileA.id))
+        case .stop:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .installUpdate, .updateStatus:
+            return .failure(id: request.id, code: .invalidRequest, message: "not handled")
+        }
+    }
+    let retryHelper = XrayMockHelper(socketPath: retrySocketPath, expectedCount: 2, handler: retryHandler)
+    if let retryHelper {
+        retryHelper.start()
+        retryManager.refreshStatus()
+        check(retryManager.presentation.state == .running &&
+              retryManager.presentation.isOn &&
+              retryManager.presentation.helperReachable &&
+              retryManager.presentation.configId == helperProfileA.id &&
+              retryManager.presentation.pid == 6161,
+              "AutoConnect retries and starts selected profile when helper becomes reachable")
+        retryHelper.wait()
+        check(retryHelper.receivedActions.map(\.action) == [.status, .start],
+              "AutoConnect retry checks status once and starts automatically on helper recovery")
+    } else {
+        check(false, "Could not create auto-connect retry mock helper socket")
+    }
+
+    // Manual disable clears pending auto-connect so helper recovery does not restart Xray.
+    let disabledSocketPath = "/private/tmp/tailbar-xray-ui-autoconnect-off-\(UUID().uuidString).sock"
+    let disabledStore = XrayStore(fileURL: tempStoreURL("autoconnect-off"))
+    try! disabledStore.save(XrayStoreData(profiles: [helperProfileA],
+                                          selectedProfileID: helperProfileA.id,
+                                          autoConnect: true))
+    let disabledManager = XrayManager(
+        store: disabledStore,
+        client: XrayHelperClient(socketPath: disabledSocketPath, connectTimeout: 1, responseTimeout: 3)
+    )
+    disabledManager.handleLaunch()
+    _ = try? disabledManager.disableXray()
+    let offHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        switch request.action {
+        case .status:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .start:
+            return .success(id: request.id, status: XrayStatus(state: .running, pid: 7171, configId: helperProfileA.id))
+        case .stop:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        case .installUpdate, .updateStatus:
+            return .failure(id: request.id, code: .invalidRequest, message: "not handled")
+        }
+    }
+    let offHelper = XrayMockHelper(socketPath: disabledSocketPath, expectedCount: 1, handler: offHandler)
+    if let offHelper {
+        offHelper.start()
+        disabledManager.refreshStatus()
+        check(!disabledManager.presentation.isOn && disabledManager.presentation.state != .running &&
+              !disabledManager.presentation.isOn,
+              "Manual disable clears pending AutoConnect and does not restart after helper recovery")
+        offHelper.wait(timeout: 2)
+        check(offHelper.receivedActions.map(\.action) == [.status],
+              "Recovered helper receives only status (no auto-start) after manual disable")
+    } else {
+        check(false, "Could not create auto-connect disable mock helper socket")
+    }
+
     // Store load error is surfaced safely without touching the real store path.
     let corruptManagerURL = tempStoreURL("manager-corrupt")
     try! FileManager.default.createDirectory(at: corruptManagerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
