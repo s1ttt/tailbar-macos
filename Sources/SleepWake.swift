@@ -166,15 +166,26 @@ func restorePrefsAfterReset(_ prefs: TSPrefs?, exitNodeTarget: String?) {
         if prefs.CorpDNS == false { restoreArgs.append("--accept-dns=false") }
         if prefs.ShieldsUp == true { restoreArgs.append("--shields-up=true") }
     }
-    runTailscale(["set"] + restoreArgs)
-
     // `up --reset` intentionally clears the exit-node preference. Restore it
-    // after the daemon is running so reconnecting from this UI does not
-    // silently turn a full tunnel into a subnet only connection.
+    // in the same `tailscale set` call so both subnet routes and exit-node
+    // state are applied atomically.
     if let target = exitNodeTarget {
         let allowLAN = prefs?.ExitNodeAllowLANAccess == true
-        runTailscale(["set", "--exit-node=\(target)", "--exit-node-allow-lan-access=\(allowLAN)"])
+        restoreArgs.append("--exit-node=\(target)")
+        restoreArgs.append("--exit-node-allow-lan-access=\(allowLAN)")
     }
+    // A connect may have just brought the daemon up; localapi can briefly be
+    // busy. Retry instead of silently leaving RouteAll=false (which triggers
+    // the "peers advertise routes but --accept-routes is false" warning).
+    for attempt in 0..<3 {
+        let (_, code) = runTailscale(["set"] + restoreArgs, timeout: 20)
+        if code == 0 {
+            if let current = fetchPrefs(), current.RouteAll == true { return }
+        }
+        if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
+    }
+    // Last resort: at least keep subnet routes enabled.
+    runTailscale(["set", "--accept-routes=true"], timeout: 20)
 }
 
 extension AppDelegate {
