@@ -147,13 +147,20 @@ EOF
   return 1
 }
 exact_half_if() {
-  local dest
+  local dest out
   case "$1" in
     0.0.0.0/1)
-      # macOS netstat prints the 0.0.0.0/1 destination as `default` (with a
-      # link# gateway). Probe an address only covered by that half so we do
-      # not confuse it with the real 0.0.0.0/0 default route.
-      /sbin/route -n get 0.0.0.1 2>/dev/null | awk '/interface:/{print $2; exit}'
+      # macOS netstat prints both 0.0.0.0/0 and 0.0.0.0/1 as `default`.
+      # route get returns the longest match: a real /1 route reports netmask
+      # 128.0.0.0, while falling back to the /0 default reports `default`.
+      out="$(/sbin/route -n get 0.0.0.1 2>/dev/null || true)"
+      printf '%s\n' "$out" | awk '
+        /^[[:space:]]*mask:/{mask=$2}
+        /^[[:space:]]*interface:/{iface=$2}
+        END {
+          if (mask == "128.0.0.0" && iface != "") print iface
+          else exit 1
+        }'
       ;;
     128.0.0.0/1)
       dest=128.0/1
