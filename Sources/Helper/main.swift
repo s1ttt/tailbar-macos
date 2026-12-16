@@ -131,6 +131,7 @@ private final class HelperController {
     let children: [ManagedChild]
     let logs: [AppendLog]
     var stopping = false
+    var reloadPlistOnStop = false
     var xraySupervisor: XraySupervisor?
     var socketServer: HelperSocketServer?
 
@@ -162,8 +163,11 @@ private final class HelperController {
         shutdown(reason: "received signal \(signalNumber); stopping supervised helpers")
     }
 
-    func requestRestartForUpdate() {
-        shutdown(reason: "update installed; restarting helper")
+    func requestRestartForUpdate(reloadPlist: Bool) {
+        reloadPlistOnStop = reloadPlist
+        shutdown(reason: reloadPlist
+            ? "update installed; restarting helper and reloading LaunchDaemon plist"
+            : "update installed; restarting helper")
     }
 
     private func shutdown(reason: String) {
@@ -194,6 +198,10 @@ private final class HelperController {
             child.log.write("\(child.name) is still present after SIGKILL")
         }
         logEverything("stopped")
+        if reloadPlistOnStop {
+            HelperLaunchdPlistReload.schedule(plistPath: TailbarUpdateConstants.helperPlistPath,
+                                              waitForCurrentProcessExit: true)
+        }
         exit(0)
     }
 }
@@ -322,7 +330,7 @@ private let xraySupervisor = XraySupervisor(
 )
 private let updater = HelperUpdater(
     log: { message in xrayLog.write(message) },
-    onRestartRequested: { controller.requestRestartForUpdate() }
+    onRestartRequested: { reloadPlist in controller.requestRestartForUpdate(reloadPlist: reloadPlist) }
 )
 private let ipcServer = HelperSocketServer(
     socketPath: helperSocketPath(),
