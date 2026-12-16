@@ -56,16 +56,22 @@ the helper is embedded in the app and installed by this script.
 
 ## In-app updates
 
-**Important one-time install from v0.10.2/v0.10.3:** those versions shipped a
-helper that rejected its freshly extracted `Tailbar.app` with
-`Downloaded Tailbar.app ... is not owned by root` (`ditto` kept the non-root CI
-uid stored in the release ZIP). The old helper therefore cannot install
-v0.10.5 in-app. Install v0.10.5 once manually with the one-line
-`install-release.sh` command above (or `./install-release.sh --version 0.10.5`
-/ `./install.sh` from a source checkout). After that single manual install,
-future in-app updates work normally from Settings. If v0.10.4 is already
-installed, its helper already normalizes extracted ownership, so v0.10.5 can be
-installed in-app with the button (which also exercises auto-relaunch).
+**Important one-time install from v0.10.2–v0.10.5:** older helpers cannot
+install v0.10.6 in-app. The v0.10.2/v0.10.3 helper rejects its freshly
+extracted `Tailbar.app` with `Downloaded Tailbar.app ... is not owned by root`
+(`ditto` kept the non-root CI uid stored in the release ZIP). The
+v0.10.4/v0.10.5 helper rejects the existing manual-install app bundle with
+`Existing Tailbar.app at /Applications/Tailbar.app is not owned by root
+(changes rolled back)`, because `install-release.sh`/`install.sh` create
+`/Applications/Tailbar.app` owned by the console user (only helper files and
+the plist are installed as root). Install v0.10.6 once manually with the
+one-line `install-release.sh` command above (or `./install-release.sh
+--version 0.10.6` / `./install.sh` from a source checkout). After that single
+manual install, future in-app updates work normally from Settings for both
+user-owned (manual install) and root-owned (in-app update) app bundles. For
+v0.10.4/v0.10.5 only, an alternative is to run
+`sudo chown -R root:wheel /Applications/Tailbar.app` first so the old helper
+can install v0.10.6 in-app; the one-time manual v0.10.6 install is recommended.
 
 From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
 
@@ -128,6 +134,14 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   no console user is available, and does nothing when no stale process exists
   or the current app is already running. This lets an update from v0.10.2 or
   v0.10.3 finish automatically once the new helper starts.
+- **Existing app ownership check:** the existing `/Applications/Tailbar.app`
+  may be owned by the console user (as created by `install-release.sh` /
+  `install.sh`) as long as it is a real directory at the expected absolute
+  `Tailbar.app` path — symlinks, regular/special files and missing paths are
+  rejected. The root helper can move the user-owned bundle to a
+  `Tailbar.app.backup-update-*` backup, install the root-owned staged app, and
+  restore the old app by rename on rollback. Extracted, staged, helper file,
+  work-directory, plist, status and journal checks remain strictly root-owned.
 - **Stale failed status cleanup:** a persisted `.failed` status whose target is
   older than or equal to the installed app version (for example the old v0.10.3
   ownership failure left after a manual v0.10.4 install) is ignored by the app
@@ -163,13 +177,13 @@ fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.5-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.6-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.5-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.5-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.6-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.6-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -201,7 +215,7 @@ and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ```sh
 ./build.sh
-./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 582 passing checks in v0.10.5
+./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 610 passing checks in v0.10.6
 codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```
