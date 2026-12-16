@@ -56,6 +56,15 @@ the helper is embedded in the app and installed by this script.
 
 ## In-app updates
 
+**Important one-time install from v0.10.2/v0.10.3:** those versions shipped a
+helper that rejected its freshly extracted `Tailbar.app` with
+`Downloaded Tailbar.app ... is not owned by root` (`ditto` kept the non-root CI
+uid stored in the release ZIP). The old helper therefore cannot install
+v0.10.4 in-app. Install v0.10.4 once manually with the one-line
+`install-release.sh` command above (or `./install-release.sh --version 0.10.4`
+/ `./install.sh` from a source checkout). After that single manual install,
+future in-app updates work normally from Settings.
+
 From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
 
 - **Check for updates** fetches the latest release metadata for
@@ -67,7 +76,12 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   property lists with `plutil -lint`, verifies the SHA-256 checksum,
   `codesign --verify --deep --strict`, expected identifiers
   (`app.tailbar.menubar`, `app.tailbar.helper`, `app.tailbar.xray`) and
-  consistent Developer ID TeamIdentifier/Authority when present. It installs
+  consistent Developer ID TeamIdentifier/Authority when present. After
+  `ditto` extraction it recursively preflights the extracted tree with `lstat`
+  without following symlinks (rejecting symlinks/special files before changing
+  ownership) and normalizes regular files/directories to `root:wheel`
+  (uid 0, gid 0), preserving contents and executable/permission bits; the
+  `ditto`-staged app and helper backups are normalized as well. It installs
   the new `Tailbar.app` plus all regular files from
   `Contents/Library/HelperTools/**` and `Contents/Resources/Helper/**`
   (plist template to `/Library/LaunchDaemons/app.tailbar.helperd.plist`; core
@@ -110,8 +124,8 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   `/bin/launchctl asuser <uid> /usr/bin/open -a /Applications/Tailbar.app`. The
   recovery is idempotent, logs its actions, does not mark the update failed if
   no console user is available, and does nothing when no stale process exists
-  or the current app is already running. This lets an update from v0.10.2
-  finish automatically once the new v0.10.3 helper starts.
+  or the current app is already running. This lets an update from v0.10.2 or
+  v0.10.3 finish automatically once the new helper starts.
 - **Release notes** opens the GitHub release page.
 
 Tailscale reconnects briefly while the helper restarts; an active Xray tunnel
@@ -138,13 +152,13 @@ fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.3-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.4-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.3-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.3-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.4-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.4-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -176,7 +190,7 @@ and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ```sh
 ./build.sh
-./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 540 passing checks in v0.10.3
+./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 562 passing checks in v0.10.4
 codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // Shared between Tailbar.app and the root TailbarHelper daemon: app update
@@ -709,4 +710,195 @@ func planHelperInstall(entries: [HelperBundleEntry],
         throw HelperInstallPlanError.requiredFileMissing(requiredPath)
     }
     return items.sorted { $0.destinationPath < $1.destinationPath }
+}
+
+// MARK: - Downloaded update ownership validation and normalization
+
+enum UpdatePathEntryType: Equatable {
+    case regularFile
+    case directory
+    case symlink
+    case other
+}
+
+struct UpdatePathEntryInfo: Equatable {
+    var type: UpdatePathEntryType
+    var ownerUID: UInt32
+    var groupGID: UInt32
+    var mode: mode_t
+}
+
+/// Injectable filesystem operations for validating the extracted update tree.
+/// Production uses real `lstat`/`chown`/`geteuid`; self-tests inject a simulated
+/// root euid and an in-memory ownership map so root-mode checks are exercised
+/// without root privileges or touching live files.
+struct UpdateOwnershipEnvironment {
+    var effectiveUID: () -> UInt32
+    var entryInfo: (String) -> UpdatePathEntryInfo?
+    var directoryEntries: (String) -> [String]?
+    var setOwner: (String, UInt32, UInt32) -> Int32
+
+    static let system = UpdateOwnershipEnvironment(
+        effectiveUID: { UInt32(geteuid()) },
+        entryInfo: { path in
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            return UpdatePathEntryInfo(
+                type: updatePathEntryType(fromMode: info.st_mode),
+                ownerUID: UInt32(info.st_uid),
+                groupGID: UInt32(info.st_gid),
+                mode: info.st_mode
+            )
+        },
+        directoryEntries: { path in
+            try? FileManager.default.contentsOfDirectory(atPath: path)
+        },
+        setOwner: { path, uid, gid in
+            Darwin.chown(path, uid_t(uid), gid_t(gid))
+        }
+    )
+}
+
+enum UpdateOwnershipError: LocalizedError, Equatable {
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .failed(let message): return message
+        }
+    }
+}
+
+func updatePathEntryType(fromMode mode: mode_t) -> UpdatePathEntryType {
+    switch mode & S_IFMT {
+    case S_IFREG: return .regularFile
+    case S_IFDIR: return .directory
+    case S_IFLNK: return .symlink
+    default: return .other
+    }
+}
+
+func requireUpdateDirectoryNotSymlink(
+    path: String,
+    description: String,
+    environment: UpdateOwnershipEnvironment = .system
+) throws -> UpdatePathEntryInfo {
+    guard let info = environment.entryInfo(path), info.type == .directory else {
+        throw UpdateOwnershipError.failed("\(description) at \(path) is missing, not a directory, or a symbolic link")
+    }
+    if environment.effectiveUID() == 0, info.ownerUID != 0 {
+        throw UpdateOwnershipError.failed("\(description) at \(path) is not owned by root")
+    }
+    return info
+}
+
+func requireUpdateRegularFileNotSymlink(
+    path: String,
+    description: String,
+    environment: UpdateOwnershipEnvironment = .system
+) throws -> UpdatePathEntryInfo {
+    guard let info = environment.entryInfo(path), info.type == .regularFile else {
+        throw UpdateOwnershipError.failed("\(description) at \(path) is missing, not a regular file, or a symbolic link")
+    }
+    if environment.effectiveUID() == 0, info.ownerUID != 0 {
+        throw UpdateOwnershipError.failed("\(description) at \(path) is not owned by root")
+    }
+    return info
+}
+
+struct UpdateTreeNormalizationResult: Equatable {
+    let entryCount: Int
+    let ownershipChangeCount: Int
+    let ownershipChanges: [String]
+}
+
+/// Recursively validates and (when running with euid 0) normalizes ownership
+/// of an archive-extracted tree to root:wheel (uid 0, gid 0).
+///
+/// The tree is inspected with `lstat` without following symlinks. The complete
+/// tree is preflighted before any ownership is changed: symlinks, special
+/// files and invalid directory entry names are rejected. Only regular files
+/// and directories are allowed. Modes and file contents are never modified;
+/// executable bits are preserved. When `effectiveUID != 0` the same structural
+/// checks run and ownership is left untouched.
+func normalizeExtractedUpdateTree(
+    rootPath: String,
+    description: String,
+    environment: UpdateOwnershipEnvironment = .system
+) throws -> UpdateTreeNormalizationResult {
+    var entries: [UpdatePathEntryInfo] = []
+    var paths: [String] = []
+
+    func childPath(_ parent: String, _ name: String) -> String {
+        parent.hasSuffix("/") ? parent + name : parent + "/" + name
+    }
+
+    func preflight(_ path: String, isRoot: Bool) throws {
+        guard let info = environment.entryInfo(path) else {
+            if isRoot {
+                throw UpdateOwnershipError.failed("\(description) at \(path) is missing or could not be inspected")
+            }
+            throw UpdateOwnershipError.failed("Could not inspect \(description) entry at \(path)")
+        }
+        switch info.type {
+        case .symlink:
+            throw UpdateOwnershipError.failed(
+                "\(description) contains a symbolic link at \(path); refusing to follow or install it"
+            )
+        case .other:
+            throw UpdateOwnershipError.failed(
+                "\(description) contains an unsupported special file at \(path); refusing to install it"
+            )
+        case .regularFile:
+            if isRoot {
+                throw UpdateOwnershipError.failed(
+                    "\(description) at \(path) is missing, not a directory, or a symbolic link"
+                )
+            }
+        case .directory:
+            break
+        }
+        entries.append(info)
+        paths.append(path)
+        guard info.type == .directory else { return }
+        guard let names = environment.directoryEntries(path) else {
+            throw UpdateOwnershipError.failed("Could not list \(description) directory at \(path)")
+        }
+        for name in names.sorted() {
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+                throw UpdateOwnershipError.failed("\(description) contains an invalid directory entry name at \(path)")
+            }
+            try preflight(childPath(path, name), isRoot: false)
+        }
+    }
+
+    try preflight(rootPath, isRoot: true)
+
+    var ownershipChanges: [String] = []
+    if environment.effectiveUID() == 0 {
+        for (index, path) in paths.enumerated() {
+            let info = entries[index]
+            guard info.ownerUID != 0 || info.groupGID != 0 else { continue }
+            if environment.setOwner(path, 0, 0) != 0 {
+                let detail = String(cString: strerror(errno))
+                throw UpdateOwnershipError.failed("Could not set root ownership on \(path): \(detail)")
+            }
+            ownershipChanges.append(path)
+        }
+        for path in paths {
+            guard let info = environment.entryInfo(path) else {
+                throw UpdateOwnershipError.failed(
+                    "Could not verify \(description) entry at \(path) after ownership normalization"
+                )
+            }
+            if info.ownerUID != 0 || info.groupGID != 0 {
+                throw UpdateOwnershipError.failed(
+                    "\(description) entry at \(path) is not owned by root after ownership normalization"
+                )
+            }
+        }
+    }
+    return UpdateTreeNormalizationResult(entryCount: paths.count,
+                                         ownershipChangeCount: ownershipChanges.count,
+                                         ownershipChanges: ownershipChanges)
 }

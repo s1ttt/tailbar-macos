@@ -527,22 +527,11 @@ final class HelperUpdater {
     }
 
     private func requireDirectoryNotSymlink(_ path: String, description: String) throws {
-        guard let info = lstatInfo(path), (info.st_mode & S_IFMT) == S_IFDIR else {
-            throw HelperUpdateError.failed("\(description) at \(path) is missing, not a directory, or a symbolic link")
-        }
-        if geteuid() == 0, info.st_uid != 0 {
-            throw HelperUpdateError.failed("\(description) at \(path) is not owned by root")
-        }
+        _ = try requireUpdateDirectoryNotSymlink(path: path, description: description)
     }
 
-    private func requireRegularFileNotSymlink(_ path: String, description: String) throws -> stat {
-        guard let info = lstatInfo(path), (info.st_mode & S_IFMT) == S_IFREG else {
-            throw HelperUpdateError.failed("\(description) at \(path) is missing, not a regular file, or a symbolic link")
-        }
-        if geteuid() == 0, info.st_uid != 0 {
-            throw HelperUpdateError.failed("\(description) at \(path) is not owned by root")
-        }
-        return info
+    private func requireRegularFileNotSymlink(_ path: String, description: String) throws -> UpdatePathEntryInfo {
+        try requireUpdateRegularFileNotSymlink(path: path, description: description)
     }
 
     private func renameItem(atPath source: String, toPath destination: String, description: String) throws {
@@ -806,6 +795,13 @@ final class HelperUpdater {
         try ensureDirectory(extracted, mode: 0o700, enforceExistingMode: false)
         try runProcess("/usr/bin/ditto", ["-x", "-k", zipPath, extracted],
                        timeout: 120, description: "Archive extraction")
+        // macOS ditto restores archive ownership (for example the non-root CI
+        // runner uid stored in the release ZIP), so normalize the extracted
+        // tree to root:wheel before any root-owned validation/install step.
+        // Symlinks and special files are rejected during preflight without
+        // following them and before anything is changed.
+        _ = try normalizeExtractedUpdateTree(rootPath: extracted,
+                                             description: "Downloaded update archive")
         let app = extracted + "/Tailbar.app"
         try requireDirectoryNotSymlink(app, description: "Downloaded Tailbar.app")
 
@@ -827,7 +823,7 @@ final class HelperUpdater {
 
         let appExecutable = app + "/Contents/MacOS/Tailbar"
         let executableInfo = try requireRegularFileNotSymlink(appExecutable, description: "Tailbar executable")
-        guard (executableInfo.st_mode & 0o111) != 0 else {
+        guard (executableInfo.mode & 0o111) != 0 else {
             throw HelperUpdateError.failed("Downloaded Tailbar.app is missing executable Contents/MacOS/Tailbar")
         }
         guard let plist = readInfoPlist(at: app),
@@ -943,6 +939,11 @@ final class HelperUpdater {
                 }
                 let backupPath = backupDir + "/\(index)-" + (destination as NSString).lastPathComponent
                 try fm.copyItem(atPath: destination, toPath: backupPath)
+                if geteuid() == 0, Darwin.chown(backupPath, 0, 0) != 0 {
+                    throw HelperUpdateError.failed(
+                        "Could not set ownership on helper file backup \(backupPath): \(String(cString: strerror(errno)))"
+                    )
+                }
                 _ = try requireRegularFileNotSymlink(backupPath, description: "Helper file backup")
                 try fsyncFileStrict(backupPath)
                 records.append(UpdateTransactionRecord(destinationPath: destination,
@@ -1018,6 +1019,10 @@ final class HelperUpdater {
             let stagedApp = workDir + "/staged-Tailbar.app"
             try runProcess("/usr/bin/ditto", [extractedApp, stagedApp], timeout: 120,
                            description: "Staging Tailbar.app")
+            // ditto may preserve source ownership on the staged copy; normalize
+            // it as well so the root-owned checks and final rename are safe.
+            _ = try normalizeExtractedUpdateTree(rootPath: stagedApp,
+                                                 description: "Staged Tailbar.app")
             try requireDirectoryNotSymlink(stagedApp, description: "Staged Tailbar.app")
             try runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp], timeout: 60,
                            description: "Staged app signature verification")
