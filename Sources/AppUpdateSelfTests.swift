@@ -699,7 +699,160 @@ func runAppUpdateSelfTests() {
               "chown failure aborts normalization and reports the path")
     }
 
+    // Existing /Applications/Tailbar.app ownership (v0.10.4/v0.10.5 bug):
+    // manual installers create the app bundle owned by the console user while
+    // only helper files/plist are root-owned. The root helper must accept that
+    // real directory for replacement without weakening root checks elsewhere.
+    do {
+        let fs = MockUpdateOwnershipFileSystem()
+        let apps = "/Applications"
+        let app = "/Applications/Tailbar.app"
+        fs.addDirectory(apps, uid: 0, gid: 0, mode: 0o755)
+        fs.addDirectory(app, parent: apps, uid: 501, gid: 20, mode: 0o755)
+        let rootEnv = fs.environment(euid: 0)
+        do {
+            let info = try requireExistingAppDirectoryNotSymlink(path: app, environment: rootEnv)
+            check(info.type == .directory && info.ownerUID == 501 && info.groupGID == 20,
+                  "simulated root accepts existing non-root-owned /Applications/Tailbar.app directory")
+        } catch {
+            check(false, "simulated root rejected existing user-owned /Applications/Tailbar.app: \(error.localizedDescription)")
+        }
+        var strictError = ""
+        do {
+            _ = try requireUpdateDirectoryNotSymlink(path: app,
+                                                     description: "Existing Tailbar.app",
+                                                     environment: rootEnv)
+            check(false, "strict root directory check must still reject a non-root-owned directory")
+        } catch let error as UpdateOwnershipError {
+            strictError = error.localizedDescription
+        } catch {
+            check(false, "strict root directory rejection threw unexpected error: \(error)")
+        }
+        check(strictError == "Existing Tailbar.app at \(app) is not owned by root",
+              "default strict root directory check still reports root-ownership error")
+
+        fs.entries[app]?.ownerUID = 0
+        fs.entries[app]?.groupGID = 0
+        do {
+            let info = try requireExistingAppDirectoryNotSymlink(path: app, environment: rootEnv)
+            check(info.type == .directory && info.ownerUID == 0,
+                  "simulated root also accepts root-owned existing /Applications/Tailbar.app (in-app upgrade path)")
+        } catch {
+            check(false, "simulated root rejected root-owned existing /Applications/Tailbar.app: \(error.localizedDescription)")
+        }
+    }
+
+    do {
+        let cases: [(String, (MockUpdateOwnershipFileSystem) -> Void, String)] = [
+            ("missing", { _ in }, "is missing, not a directory, or a symbolic link"),
+            ("symlink", { fs in
+                fs.addFile("/Applications/Tailbar.app", parent: "/Applications",
+                           kind: .symlink, uid: 501, gid: 20, mode: 0o777)
+            }, "is missing, not a directory, or a symbolic link"),
+            ("regular file", { fs in
+                fs.addFile("/Applications/Tailbar.app", parent: "/Applications",
+                           kind: .regularFile, uid: 501, gid: 20, mode: 0o755)
+            }, "is missing, not a directory, or a symbolic link"),
+            ("special file", { fs in
+                fs.addFile("/Applications/Tailbar.app", parent: "/Applications",
+                           kind: .other, uid: 501, gid: 20, mode: 0o755)
+            }, "is missing, not a directory, or a symbolic link"),
+        ]
+        for (label, configure, expected) in cases {
+            let fs = MockUpdateOwnershipFileSystem()
+            fs.addDirectory("/Applications", uid: 0, gid: 0, mode: 0o755)
+            configure(fs)
+            var message = ""
+            do {
+                _ = try requireExistingAppDirectoryNotSymlink(path: "/Applications/Tailbar.app",
+                                                              environment: fs.environment(euid: 0))
+                check(false, "simulated root must reject \(label) existing Tailbar.app path")
+            } catch let error as UpdateOwnershipError {
+                message = error.localizedDescription
+            } catch {
+                check(false, "existing Tailbar.app \(label) rejection threw unexpected error: \(error)")
+            }
+            check(message == "Existing Tailbar.app at /Applications/Tailbar.app \(expected)",
+                  "simulated root rejects \(label) existing Tailbar.app with clear error")
+        }
+
+        let fs = MockUpdateOwnershipFileSystem()
+        fs.addDirectory("/Applications", uid: 0, gid: 0, mode: 0o755)
+        fs.addDirectory("/Applications/Other.app", parent: "/Applications",
+                        uid: 501, gid: 20, mode: 0o755)
+        fs.addDirectory("/Applications/Tailbar.app", parent: "/Applications",
+                        uid: 501, gid: 20, mode: 0o755)
+        var wrongPathError = ""
+        do {
+            _ = try requireExistingAppDirectoryNotSymlink(path: "/Applications/Other.app",
+                                                          environment: fs.environment(euid: 0))
+            check(false, "existing app validation must reject an unexpected bundle path")
+        } catch let error as UpdateOwnershipError {
+            wrongPathError = error.localizedDescription
+        } catch {
+            check(false, "unexpected bundle path rejection threw unexpected error: \(error)")
+        }
+        check(wrongPathError.contains("not an expected absolute Tailbar.app bundle path"),
+              "existing app validation rejects unexpected bundle paths")
+        var nonStandardPathError = ""
+        do {
+            _ = try requireExistingAppDirectoryNotSymlink(path: "/Applications/./Tailbar.app",
+                                                          environment: fs.environment(euid: 0))
+            check(false, "existing app validation must reject non-standardized bundle path")
+        } catch let error as UpdateOwnershipError {
+            nonStandardPathError = error.localizedDescription
+        } catch {
+            check(false, "non-standard bundle path rejection threw unexpected error: \(error)")
+        }
+        check(nonStandardPathError.contains("not an expected absolute Tailbar.app bundle path"),
+              "existing app validation rejects non-standardized bundle paths")
+    }
+
+    do {
+        let (fs, tree) = makeMockExtractedTree(uid: 501, gid: 20)
+        let staged = "/tmp/tailbar-work/work-test/staged-Tailbar.app"
+        fs.addDirectory(staged, uid: 501, gid: 20, mode: 0o755)
+        let rootEnv = fs.environment(euid: 0)
+        func expectRootError(_ body: () throws -> Void, _ expected: String, _ message: String) {
+            var errorMessage = ""
+            do {
+                try body()
+                check(false, message)
+            } catch let error as UpdateOwnershipError {
+                errorMessage = error.localizedDescription
+            } catch {
+                check(false, "\(message): unexpected error \(error)")
+            }
+            check(errorMessage == expected, message)
+        }
+        expectRootError({
+            _ = try requireUpdateDirectoryNotSymlink(path: tree.app,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: rootEnv)
+        }, "Downloaded Tailbar.app at \(tree.app) is not owned by root",
+           "root strict check still rejects non-root-owned extracted Tailbar.app")
+        expectRootError({
+            _ = try requireUpdateDirectoryNotSymlink(path: staged,
+                                                     description: "Staged Tailbar.app",
+                                                     environment: rootEnv)
+        }, "Staged Tailbar.app at \(staged) is not owned by root",
+           "root strict check still rejects non-root-owned staged Tailbar.app")
+        expectRootError({
+            _ = try requireUpdateRegularFileNotSymlink(path: tree.executable,
+                                                       description: "Staged update file",
+                                                       environment: rootEnv)
+        }, "Staged update file at \(tree.executable) is not owned by root",
+           "root strict check still rejects non-root-owned helper/extracted file")
+    }
+
+    check(!shouldSkipInAppBackupPrune(ownerUID: 501, effectiveUID: 0) &&
+          !shouldSkipInAppBackupPrune(ownerUID: 0, effectiveUID: 501) &&
+          !shouldSkipInAppBackupPrune(ownerUID: 501, effectiveUID: 501) &&
+          shouldSkipInAppBackupPrune(ownerUID: 501, effectiveUID: 502),
+          "root helper prunes user-owned backup-update-* dirs while non-root keeps ownership guard")
+
     runUpdaterOwnershipTempIntegrationTests()
+    runUpdaterExistingAppOwnershipTempIntegrationTests()
     runHelperStartupStaleFailedStatusTempIntegrationTests()
 }
 
@@ -977,6 +1130,331 @@ private func runUpdaterOwnershipTempIntegrationTests() {
 
 private final class HelperUpdateLogCapture {
     var lines: [String] = []
+}
+
+private func runUpdaterExistingAppOwnershipTempIntegrationTests() {
+    func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+        selfTestCheck(condition(), message)
+    }
+    func runTool(_ executable: String, _ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return -1
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    final class SimulatedRootEnvironment {
+        let system = UpdateOwnershipEnvironment.system
+        let existingAppPath: String
+        var existingAppOwnerUID: UInt32
+
+        init(existingAppPath: String, existingAppOwnerUID: UInt32 = 501) {
+            self.existingAppPath = existingAppPath
+            self.existingAppOwnerUID = existingAppOwnerUID
+        }
+
+        func environment() -> UpdateOwnershipEnvironment {
+            let system = self.system
+            return UpdateOwnershipEnvironment(
+                effectiveUID: { 0 },
+                entryInfo: { [weak self] path in
+                    guard let self, var info = system.entryInfo(path) else { return nil }
+                    if path == self.existingAppPath {
+                        info.ownerUID = self.existingAppOwnerUID
+                        info.groupGID = 20
+                    } else {
+                        // Everything created by the simulated root helper
+                        // (extracted/staged/helper/backup files) is root-owned.
+                        info.ownerUID = 0
+                        info.groupGID = 0
+                    }
+                    return info
+                },
+                directoryEntries: { path in system.directoryEntries(path) },
+                setOwner: { _, _, _ in 0 }
+            )
+        }
+    }
+
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory
+        .appendingPathComponent("tailbar-updater-existing-app-\(UUID().uuidString)", isDirectory: true)
+    do {
+        try fm.createDirectory(at: base, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+    } catch {
+        check(false, "existing-app temp integration could not create temp directory: \(error.localizedDescription)")
+        return
+    }
+    defer { try? fm.removeItem(at: base) }
+
+    func writeFile(_ path: String, _ contents: String, mode: mode_t = 0o644) throws {
+        let parent = (path as NSString).deletingLastPathComponent
+        try fm.createDirectory(atPath: parent, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o755])
+        try Data(contents.utf8).write(to: URL(fileURLWithPath: path))
+        try fm.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: path)
+    }
+
+    func readText(_ path: String) -> String? {
+        guard let data = fm.contents(atPath: path) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func writeStatus(_ status: AppUpdateStatus, to path: String) throws {
+        let data = try JSONEncoder().encode(status)
+        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    struct Fixture {
+        let root: String
+        let applications: String
+        let app: String
+        let appTarget: String?
+        let helperDirectoryPath: String
+        let helperPlistPath: String
+        let updateDirectory: String
+        let statusPath: String
+        let journalPath: String
+        let extractedApp: String
+        let plan: [HelperInstallPlanItem]
+    }
+
+    func makeAppBundle(at app: String, version: String, marker: String) throws {
+        try fm.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o755])
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>Tailbar</string>
+        <key>CFBundleIdentifier</key><string>app.tailbar.menubar</string>
+        <key>CFBundleShortVersionString</key><string>\(version)</string>
+        </dict></plist>
+        """
+        try writeFile(app + "/Contents/Info.plist", plist)
+        let executable = app + "/Contents/MacOS/Tailbar"
+        try fm.copyItem(atPath: "/usr/bin/true", toPath: executable)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable)
+        try writeFile(app + "/Contents/Resources/old-marker", marker)
+    }
+
+    func makeFixture(_ name: String, symlinkExistingApp: Bool = false) throws -> Fixture {
+        let root = base.appendingPathComponent(name, isDirectory: true).path
+        let applications = root + "/Applications"
+        try fm.createDirectory(atPath: applications, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o755])
+        let app = applications + "/Tailbar.app"
+        var appTarget: String?
+        if symlinkExistingApp {
+            let target = root + "/app-target/Tailbar.app"
+            try makeAppBundle(at: target, version: "0.10.4", marker: "old-tailbar")
+            try fm.createSymbolicLink(atPath: app, withDestinationPath: target)
+            appTarget = target
+        } else {
+            try makeAppBundle(at: app, version: "0.10.4", marker: "old-tailbar")
+        }
+
+        let helperDirectoryPath = root + "/Library/PrivilegedHelperTools/app.tailbar.helper"
+        try writeFile(helperDirectoryPath + "/TailbarHelper", "old-helper", mode: 0o755)
+        let helperPlistPath = root + "/Library/LaunchDaemons/app.tailbar.helperd.plist"
+        try writeFile(helperPlistPath, "old-plist")
+        let updateDirectory = root + "/Library/Application Support/Tailbar/update"
+        try fm.createDirectory(atPath: updateDirectory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+
+        let extractedApp = root + "/extracted/Tailbar.app"
+        try makeAppBundle(at: extractedApp, version: "0.10.6", marker: "new-tailbar")
+        let newHelper = extractedApp + "/Contents/Library/HelperTools/TailbarHelper"
+        try fm.createDirectory(atPath: (newHelper as NSString).deletingLastPathComponent,
+                               withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try fm.copyItem(atPath: "/usr/bin/true", toPath: newHelper)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: newHelper)
+        let newPlist = extractedApp + "/Contents/Resources/Helper/app.tailbar.helperd.plist"
+        try writeFile(newPlist, "new-plist")
+
+        let signHelper = runTool("/usr/bin/codesign",
+                                 ["--force", "--sign", "-", "--identifier", "app.tailbar.helper", newHelper])
+        let signApp = runTool("/usr/bin/codesign",
+                              ["--force", "--sign", "-", "--identifier", "app.tailbar.menubar", extractedApp])
+        let verifyApp = runTool("/usr/bin/codesign",
+                                ["--verify", "--deep", "--strict", extractedApp])
+        check(signHelper == 0 && signApp == 0 && verifyApp == 0,
+              "existing-app temp fixture: ad-hoc signed extracted Tailbar.app validates for staging")
+
+        let plan = [
+            HelperInstallPlanItem(
+                sourceRelativePath: "Contents/Library/HelperTools/TailbarHelper",
+                destinationPath: helperDirectoryPath + "/TailbarHelper",
+                isExecutable: true
+            ),
+            HelperInstallPlanItem(
+                sourceRelativePath: "Contents/Resources/Helper/app.tailbar.helperd.plist",
+                destinationPath: helperPlistPath,
+                isExecutable: false
+            ),
+        ]
+        return Fixture(
+            root: root,
+            applications: applications,
+            app: app,
+            appTarget: appTarget,
+            helperDirectoryPath: helperDirectoryPath,
+            helperPlistPath: helperPlistPath,
+            updateDirectory: updateDirectory,
+            statusPath: updateDirectory + "/status.json",
+            journalPath: updateDirectory + "/journal.json",
+            extractedApp: extractedApp,
+            plan: plan
+        )
+    }
+
+    func makeUpdater(_ fixture: Fixture,
+                     environment: UpdateOwnershipEnvironment,
+                     logs: HelperUpdateLogCapture) -> HelperUpdater {
+        HelperUpdater(
+            appBundlePath: fixture.app,
+            helperDirectoryPath: fixture.helperDirectoryPath,
+            helperPlistPath: fixture.helperPlistPath,
+            statusPath: fixture.statusPath,
+            log: { logs.lines.append($0) },
+            onRestartRequested: { _ in },
+            reloadLaunchdPlist: { _, _ in },
+            recoveryEnvironment: HelperStaleAppRecoveryEnvironment(
+                startupDelay: 0,
+                terminationGrace: 0,
+                killGrace: 0,
+                listProcesses: { [] },
+                isProcessAlive: { _ in false },
+                sendSignal: { _, _ in },
+                consoleUserUID: { nil },
+                launchApp: { _, _ in false },
+                sleep: { _ in }
+            ),
+            ownershipEnvironment: environment
+        )
+    }
+
+    do {
+        let fixture = try makeFixture("install-success")
+        let simulated = SimulatedRootEnvironment(existingAppPath: fixture.app)
+        let rootEnv = simulated.environment()
+        var oldStrictError = ""
+        do {
+            _ = try requireUpdateDirectoryNotSymlink(path: fixture.app,
+                                                     description: "Existing Tailbar.app",
+                                                     environment: rootEnv)
+            check(false, "temp fixture: strict root check must reproduce old existing-app failure")
+        } catch let error as UpdateOwnershipError {
+            oldStrictError = error.localizedDescription
+        } catch {
+            check(false, "temp fixture old strict check threw unexpected error: \(error)")
+        }
+        check(oldStrictError == "Existing Tailbar.app at \(fixture.app) is not owned by root",
+              "existing-app temp integration reproduces old root-ownership failure for user-owned app")
+
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, environment: rootEnv, logs: logs)
+        let workDir = fixture.updateDirectory + "/work-success"
+        try fm.createDirectory(atPath: workDir, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        do {
+            let journal = try updater.installUpdate(extractedApp: fixture.extractedApp,
+                                                    plan: fixture.plan,
+                                                    workDir: workDir,
+                                                    targetVersion: "0.10.6")
+            guard let backupPath = journal.backupAppPath else {
+                check(false, "existing-app temp integration: journal has no backup app path")
+                return
+            }
+            check(journal.appExistedBefore &&
+                  backupPath.hasPrefix(fixture.app + TailbarUpdateConstants.inAppBackupInfix),
+                  "user-owned existing app update records backup path")
+            check(readText(fixture.app + "/Contents/Info.plist")?.contains("<string>0.10.6</string>") == true &&
+                  readText(fixture.app + "/Contents/Resources/old-marker") == "new-tailbar",
+                  "user-owned existing app is replaced by staged root-owned v0.10.6 app")
+            check(readText(backupPath + "/Contents/Info.plist")?.contains("<string>0.10.4</string>") == true &&
+                  readText(backupPath + "/Contents/Resources/old-marker") == "old-tailbar",
+                  "previous user-owned app is preserved in backup-update-* path")
+            let installedHelperData = try Data(contentsOf: URL(fileURLWithPath: fixture.helperDirectoryPath + "/TailbarHelper"))
+            let stagedHelperData = try Data(contentsOf: URL(fileURLWithPath: fixture.extractedApp + "/Contents/Library/HelperTools/TailbarHelper"))
+            check(installedHelperData == stagedHelperData &&
+                  readText(fixture.helperPlistPath) == "new-plist",
+                  "user-owned existing app update installs new helper files and plist")
+            check(logs.lines.contains { $0.contains("update: installed v0.10.6 to \(fixture.app)") },
+                  "user-owned existing app update logs successful install")
+
+            let interrupted = AppUpdateStatus(phase: .installing, targetVersion: "0.10.6",
+                                              message: "Installing Tailbar v0.10.6…",
+                                              error: nil, updatedAt: 500)
+            try writeStatus(interrupted, to: fixture.statusPath)
+            let recoveryLogs = HelperUpdateLogCapture()
+            let recoveryUpdater = makeUpdater(fixture, environment: rootEnv, logs: recoveryLogs)
+            let live = recoveryUpdater.handleRequest(
+                XrayHelperRequest(action: .updateStatus, id: "existing-app-rollback")
+            )?.updateStatus
+            check(readText(fixture.app + "/Contents/Info.plist")?.contains("<string>0.10.4</string>") == true &&
+                  readText(fixture.app + "/Contents/Resources/old-marker") == "old-tailbar" &&
+                  !fm.fileExists(atPath: backupPath),
+                  "rollback restores previous user-owned app from backup via rename")
+            check(readText(fixture.helperDirectoryPath + "/TailbarHelper") == "old-helper" &&
+                  readText(fixture.helperPlistPath) == "old-plist",
+                  "rollback restores previous helper files and plist")
+            check(live?.phase == .failed &&
+                  live?.error == "Update was interrupted before completion; previous files were restored" &&
+                  !fm.fileExists(atPath: fixture.journalPath),
+                  "rollback clears journal and records restored interrupted update status")
+            check(recoveryLogs.lines.contains("update: recovery rolled back interrupted update"),
+                  "rollback logs restored interrupted update")
+        } catch {
+            check(false, "existing-app temp install/rollback failed: \(error.localizedDescription)")
+        }
+    } catch {
+        check(false, "existing-app temp install fixture failed: \(error.localizedDescription)")
+    }
+
+    do {
+        let fixture = try makeFixture("symlink-existing", symlinkExistingApp: true)
+        let simulated = SimulatedRootEnvironment(existingAppPath: fixture.app)
+        let logs = HelperUpdateLogCapture()
+        let updater = makeUpdater(fixture, environment: simulated.environment(), logs: logs)
+        let workDir = fixture.updateDirectory + "/work-symlink"
+        try fm.createDirectory(atPath: workDir, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        var errorMessage = ""
+        do {
+            _ = try updater.installUpdate(extractedApp: fixture.extractedApp,
+                                          plan: fixture.plan,
+                                          workDir: workDir,
+                                          targetVersion: "0.10.6")
+            check(false, "symlink existing Tailbar.app must be rejected by installUpdate")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        check(errorMessage.contains("Existing Tailbar.app at \(fixture.app) is missing, not a directory, or a symbolic link"),
+              "symlink existing Tailbar.app is rejected with clear non-directory/symlink error")
+        let applicationsNames = (try? fm.contentsOfDirectory(atPath: fixture.applications).sorted()) ?? []
+        let symlinkDestination = try? fm.destinationOfSymbolicLink(atPath: fixture.app)
+        check(applicationsNames == ["Tailbar.app"] &&
+              symlinkDestination == fixture.appTarget,
+              "symlink rejection leaves existing app symlink and Applications untouched without backup")
+        check(readText(fixture.app + "/Contents/Info.plist")?.contains("<string>0.10.4</string>") == true &&
+              readText(fixture.helperDirectoryPath + "/TailbarHelper") == "old-helper" &&
+              readText(fixture.helperPlistPath) == "old-plist" &&
+              !fm.fileExists(atPath: fixture.journalPath),
+              "symlink rejection leaves target app, helper files and journal untouched")
+    } catch {
+        check(false, "existing-app symlink rejection temp test failed: \(error.localizedDescription)")
+    }
 }
 
 private func runHelperStartupStaleFailedStatusTempIntegrationTests() {

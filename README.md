@@ -122,7 +122,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.5 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.6 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -159,17 +159,25 @@ ZIP with a non-root CI uid; v0.10.5 clears stale failed-update errors left
 after a manual install — the helper resets a persisted `.failed` status whose
 target is older than or equal to the installed app version on startup and the
 app ignores such stale failures, while fresh errors for a newer target are
-still shown; includes all v0.10.2–v0.10.4 fixes).
+still shown; v0.10.6 fixes in-app updates from a user-owned
+`/Applications/Tailbar.app` created by manual installers — the root helper now
+accepts a real non-root-owned existing app directory (still rejecting symlinks
+and non-directories) while keeping extracted/staged/helper root checks strict;
+includes all v0.10.2–v0.10.5 fixes).
 
-**Important one-time install from v0.10.2/v0.10.3:** the installed
-v0.10.2/v0.10.3 helper rejects the extracted `Tailbar.app` with
-`Downloaded Tailbar.app ... is not owned by root`, so an in-app update from
-those versions to v0.10.5 cannot start the new helper. Install v0.10.5 once
-manually with the one-line `install-release.sh` command below (or
-`./install-release.sh --version 0.10.5` / `./install.sh` from a source
-checkout). After that single manual install, future in-app updates work
-normally. If you already have v0.10.4 installed, v0.10.4's helper normalizes
-extracted ownership, so v0.10.5 can be installed in-app with the button.
+**Important one-time install from v0.10.2–v0.10.5:** older installed helpers
+cannot install v0.10.6 in-app. The v0.10.2/v0.10.3 helper rejects the extracted
+`Tailbar.app` with `Downloaded Tailbar.app ... is not owned by root`; the
+v0.10.4/v0.10.5 helper rejects a user-owned existing bundle after a manual
+install with `Existing Tailbar.app at /Applications/Tailbar.app is not owned by
+root (changes rolled back)`. Install v0.10.6 once manually with the one-line
+`install-release.sh` command below (or `./install-release.sh --version 0.10.6`
+/ `./install.sh` from a source checkout). After that single manual install,
+future in-app updates work normally for both user-owned (manual install) and
+root-owned (in-app update) app bundles. For v0.10.4/v0.10.5 only, the
+alternative is to make the existing app root-owned first
+(`sudo chown -R root:wheel /Applications/Tailbar.app`) so the old helper can
+install the fix in-app; the one-time manual v0.10.6 install is recommended.
 
 ### Manual DMG / ZIP install
 
@@ -290,7 +298,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (582 passing checks in v0.10.5) without modifying routes, DNS, pf or VPN
+layers (610 passing checks in v0.10.6) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs
