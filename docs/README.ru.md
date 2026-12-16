@@ -81,8 +81,9 @@ macOS 15+.
 
 **Ограничения v0.10.0:** TUIC не поддерживается; импорт Clash YAML и
 sing-box JSON не поддерживается (только share-URI и Xray JSON); в UI Xray
-работает в режиме TUN, системного прокси пока нет; ping недоступен для
-импортированных raw Xray JSON конфигов. Перенаправление exit-node для Xray и старый route-helper
+работает в режиме TUN, системного прокси пока нет; для импортированных raw
+Xray JSON конфигов ping работает только если удаётся извлечь один proxy-outbound.
+Перенаправление exit-node для Xray и старый route-helper
 IPv4-ориентированы; pf anchor опирается на стандартный wildcard
 `anchor "com.apple/*"` в `/etc/pf.conf`. Подробности — в [XRAY.md](XRAY.md) и
 [NETWORKING.md](NETWORKING.md).
