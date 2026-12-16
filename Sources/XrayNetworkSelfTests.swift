@@ -254,7 +254,11 @@ func runXrayNetworkSelfTests() {
         serverIPs: ["203.0.113.7", "203.0.113.7", "not-an-ip; pass all", "2001:db8::1"],
         dnsServers: ["192.0.2.53", "bad dns value"]
     )
-    check(rules.contains("pass out quick on lo0 all"), "pf rules keep loopback open")
+    check(rules.contains("pass out quick on lo0 all") &&
+          rules.contains("pass in quick on lo0 all") &&
+          rules.contains("pass out quick inet from any to 127.0.0.0/8") &&
+          rules.contains("pass in quick inet from 127.0.0.0/8 to any"),
+          "pf rules keep loopback open in both directions")
     check(rules.contains("pass out quick on utun* all"), "pf rules allow TUN traffic (Xray/Tailscale utuns)")
     let rulesWithUtuns = XrayFirewallRules.rules(serverIPs: [], dnsServers: [], utunInterfaces: ["utun8", "utun5", "en0", "bad;iface"])
     check(rulesWithUtuns.contains("pass out quick on { utun5, utun8 } all") &&

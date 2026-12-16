@@ -937,7 +937,9 @@ run_xray_tick() {
   fi
 
   if $exit_dns_installed; then remove_exit_dns; fi
-  write_xray_marker "$xray_tun" "$now"
+  # Use the current time, not the tick-start timestamp: slow endpoint/DNS
+  # syncs must not make a freshly written heartbeat look stale immediately.
+  write_xray_marker "$xray_tun" "$(date +%s)"
 }
 
 startup_cleanup_stale_xray() {
