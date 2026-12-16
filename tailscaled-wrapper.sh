@@ -93,18 +93,6 @@ current_route_mode() {
   fi
 }
 
-route_mode_restart_safe() {
-  # Restarting tailscaled during an active connect/login would kill the
-  # `tailscale up` command and can leave the UI stuck updating. Only restart
-  # when the daemon is stopped/idle (or its socket is not up yet); an active
-  # daemon handles the default-interface change via its own network monitor.
-  local status state
-  status="$(read_status_json || true)"
-  [ -n "$status" ] || return 0
-  state="$(printf '%s' "$status" | /usr/bin/plutil -extract BackendState raw -o - - 2>/dev/null || true)"
-  [ -z "$state" ] || [ "$state" = "Stopped" ]
-}
-
 read_status_json() {
   [ -S "$SOCKET" ] || return 1
   run_with_timeout 5 "$TAILSCALE" --socket="$SOCKET" status --json 2>/dev/null
@@ -249,47 +237,13 @@ while true; do
     pending_proxy=""
     proxy_change_polls=0
 
-    # Xray TUN outer mode changes the default route interface (and pf allows
-    # direct egress only to the Xray server). Restart tailscaled once when the
-    # watchdog routes-ready marker appears/disappears so its underlay sockets
-    # bind to the new default interface. Debounced and capped to avoid storms.
+    # Route-mode switches (Xray <-> legacy) are handled by Tailscale's own
+    # network monitor: it rebinds sockets when the default/interface set
+    # changes. Never kill tailscaled here: restarting it during a connect or
+    # login races `tailscale up` and produces EOF / missing-socket alerts.
     if [ "$route_mode" != "$active_route_mode" ]; then
-      if [ "$route_mode" = "$pending_route_mode" ]; then
-        route_mode_polls=$((route_mode_polls + 1))
-      else
-        pending_route_mode="$route_mode"
-        route_mode_polls=1
-      fi
-      required_route_polls=2
-      if [ "$route_mode" = "xray" ]; then required_route_polls=1; fi
-      if [ "$route_mode_polls" -ge "$required_route_polls" ]; then
-        now=$(date +%s)
-        if [ $((now - route_restart_window)) -ge 120 ]; then
-          route_restart_window=$now
-          route_restart_streak=0
-        fi
-        if [ $((now - last_route_restart)) -ge 15 ] && [ "$route_restart_streak" -lt 3 ] && route_mode_restart_safe; then
-          log "route mode changed ($active_route_mode -> $route_mode); restarting idle tailscaled"
-          route_restart_streak=$((route_restart_streak + 1))
-          last_route_restart=$now
-          stop_child
-          active_route_mode=""
-          pending_route_mode=""
-          route_mode_polls=0
-          sleep 1
-          continue
-        elif [ "$route_mode_polls" -ge "$required_route_polls" ]; then
-          # Active daemon will follow the default-interface change itself;
-          # stop trying to restart it for this transition.
-          log "route mode changed ($active_route_mode -> $route_mode); keeping active tailscaled"
-          active_route_mode="$route_mode"
-          pending_route_mode=""
-          route_mode_polls=0
-        fi
-      fi
-    else
-      pending_route_mode=""
-      route_mode_polls=0
+      log "route mode changed ($active_route_mode -> $route_mode); keeping tailscaled running"
+      active_route_mode="$route_mode"
     fi
 
     if receive_func_stuck; then
