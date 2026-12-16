@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.4 — fix in-app update root-ownership failure (2026-12-16)
+
+- **Fixed `Downloaded Tailbar.app ... is not owned by root`:** the root helper
+  extracts the release ZIP with `ditto -x -k`, which preserved the non-root uid
+  stored in the archive (for example the CI runner uid) instead of making the
+  extracted bundle root-owned. The root-mode `lstat` validation then rejected
+  its own extracted app and nested files, so in-app updates from v0.10.2 and
+  v0.10.3 failed. After extraction the helper now recursively preflights the
+  whole tree with `lstat` without following symlinks (rejecting symlinks,
+  special files and invalid entry names before any change) and normalizes all
+  extracted regular files and directories to `root:wheel` (uid 0, gid 0) before
+  root-owned validation; contents and executable/permission bits are preserved.
+  The `ditto`-staged app and helper file backups are normalized the same way.
+  Symlink/special-file rejection and root-owned checks are unchanged.
+- **Includes all v0.10.3 fixes:** in-app relaunch modal-sheet dismissal,
+  PID-aware watcher and helper stale-app recovery.
+- **Tests and docs:** added pure root-mode ownership tests with injectable
+  `lstat`/`chown`/`geteuid` and a temporary `ditto` extraction integration
+  harness (`562` passing self-test checks), updated release notes, README and
+  install docs. Manual one-time install of v0.10.4 from v0.10.2/v0.10.3 is
+  required because the old installed helper still fails on the same ownership
+  check; future in-app updates work after it.
+
 ## 0.10.3 — in-app relaunch recovery and stale-app cleanup (2026-12-16)
 
 - **Fixed v0.10.2 in-app update relaunch:** while the Settings sheet was open,

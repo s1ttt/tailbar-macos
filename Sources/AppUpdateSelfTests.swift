@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 func runAppUpdateSelfTests() {
@@ -474,4 +475,451 @@ func runAppUpdateSelfTests() {
         status: AppUpdateStatus(phase: .failed, targetVersion: "0.10.2", updatedAt: installedAt),
         currentAppVersion: "0.10.2"
     ), "stale-app recovery skips failed status")
+
+    // Downloaded update tree ownership normalization/validation (root-mode bug
+    // from v0.10.2/v0.10.3: ditto preserved non-root ZIP uid and root checks failed).
+    do {
+        let (fs, tree) = makeMockExtractedTree()
+        let rootEnv = fs.environment(euid: 0)
+        var beforeDirError = ""
+        do {
+            _ = try requireUpdateDirectoryNotSymlink(path: tree.app,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: rootEnv)
+            check(false, "simulated root must reject non-root-owned extracted Tailbar.app before normalization")
+        } catch let error as UpdateOwnershipError {
+            beforeDirError = error.localizedDescription
+        } catch {
+            check(false, "unexpected error type before normalization: \(error)")
+        }
+        check(beforeDirError == "Downloaded Tailbar.app at \(tree.app) is not owned by root",
+              "simulated root reports clear root-ownership error for extracted dir before normalization")
+        var beforeFileError = ""
+        do {
+            _ = try requireUpdateRegularFileNotSymlink(path: tree.infoPlist,
+                                                       description: "Tailbar.app Info.plist",
+                                                       environment: rootEnv)
+            check(false, "simulated root must reject non-root-owned nested extracted file before normalization")
+        } catch let error as UpdateOwnershipError {
+            beforeFileError = error.localizedDescription
+        } catch {
+            check(false, "unexpected error type for nested file before normalization: \(error)")
+        }
+        check(beforeFileError == "Tailbar.app Info.plist at \(tree.infoPlist) is not owned by root",
+              "simulated root reports clear root-ownership error for nested extracted file before normalization")
+
+        do {
+            let originalModes = fs.entries.mapValues(\.mode)
+            let result = try normalizeExtractedUpdateTree(rootPath: tree.root,
+                                                          description: "Downloaded update archive",
+                                                          environment: rootEnv)
+            check(result.entryCount == fs.entries.count &&
+                  result.ownershipChangeCount == fs.entries.count &&
+                  fs.chownCalls.count == fs.entries.count,
+                  "simulated root normalizes every non-root-owned directory and file in extracted tree")
+            check(fs.entries.values.allSatisfy { $0.ownerUID == 0 && $0.groupGID == 0 } &&
+                  fs.chownArguments.allSatisfy { $0.uid == 0 && $0.gid == 0 },
+                  "normalized extracted entries become uid 0/gid 0 (root:wheel)")
+            check(fs.entries[tree.executable]?.mode == 0o755 &&
+                  ((fs.entries[tree.executable]?.mode ?? 0) & 0o111) != 0 &&
+                  fs.entries[tree.infoPlist]?.mode == 0o644 &&
+                  fs.entries.allSatisfy { originalModes[$0.key] == $0.value.mode },
+                  "ownership normalization preserves executable and permission bits")
+            _ = try requireUpdateDirectoryNotSymlink(path: tree.app,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: rootEnv)
+            let executableInfo = try requireUpdateRegularFileNotSymlink(path: tree.executable,
+                                                                        description: "Tailbar executable",
+                                                                        environment: rootEnv)
+            check(executableInfo.type == .regularFile &&
+                  executableInfo.ownerUID == 0 &&
+                  (executableInfo.mode & 0o111) != 0,
+                  "root-mode requireDirectory/requireRegularFile checks pass after normalization")
+        } catch {
+            check(false, "root-mode normalization/validation failed: \(error.localizedDescription)")
+        }
+    }
+
+    do {
+        let (fs, tree) = makeMockExtractedTree(uid: 501, gid: 20)
+        let nonRootEnv = fs.environment(euid: 501)
+        do {
+            let result = try normalizeExtractedUpdateTree(rootPath: tree.root,
+                                                          description: "Downloaded update archive",
+                                                          environment: nonRootEnv)
+            check(result.entryCount == fs.entries.count &&
+                  result.ownershipChangeCount == 0 &&
+                  fs.chownCalls.isEmpty &&
+                  fs.entries.values.allSatisfy { $0.ownerUID == 501 && $0.groupGID == 20 },
+                  "non-root normalization leaves ownership untouched and never calls chown")
+            _ = try requireUpdateDirectoryNotSymlink(path: tree.app,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: nonRootEnv)
+            _ = try requireUpdateRegularFileNotSymlink(path: tree.infoPlist,
+                                                       description: "Tailbar.app Info.plist",
+                                                       environment: nonRootEnv)
+            check(true, "non-root require checks still accept extracted tree without ownership checks")
+        } catch {
+            check(false, "non-root normalization/validation failed: \(error.localizedDescription)")
+        }
+    }
+
+    do {
+        let fs = MockUpdateOwnershipFileSystem()
+        let root = "/tmp/tailbar-work/extracted"
+        let app = root + "/Tailbar.app"
+        let contents = app + "/Contents"
+        let link = contents + "/EvilLink"
+        let target = "/tmp/outside-target"
+        fs.addDirectory(root)
+        fs.addDirectory(app, parent: root)
+        fs.addDirectory(contents, parent: app)
+        fs.addFile(link, parent: contents, kind: .symlink, uid: 501, gid: 20, mode: 0o777)
+        fs.entries[target] = UpdatePathEntryInfo(type: .regularFile, ownerUID: 501, groupGID: 20, mode: 0o644)
+        var symlinkError = ""
+        do {
+            _ = try normalizeExtractedUpdateTree(rootPath: root,
+                                                 description: "Downloaded update archive",
+                                                 environment: fs.environment(euid: 0))
+            check(false, "symlink inside extracted tree must be rejected")
+        } catch let error as UpdateOwnershipError {
+            symlinkError = error.localizedDescription
+        } catch {
+            check(false, "symlink rejection threw unexpected error: \(error)")
+        }
+        check(symlinkError.contains("symbolic link") && symlinkError.contains(link),
+              "symlink rejection reports the offending path")
+        check(fs.chownCalls.isEmpty && fs.entries[target]?.ownerUID == 501,
+              "symlink preflight rejects before any chown and does not follow or chown the target")
+        var nonRootSymlinkError = ""
+        do {
+            _ = try normalizeExtractedUpdateTree(rootPath: root,
+                                                 description: "Downloaded update archive",
+                                                 environment: fs.environment(euid: 501))
+            check(false, "symlink inside extracted tree must also be rejected in non-root mode")
+        } catch let error as UpdateOwnershipError {
+            nonRootSymlinkError = error.localizedDescription
+        } catch {
+            check(false, "non-root symlink rejection threw unexpected error: \(error)")
+        }
+        check(nonRootSymlinkError.contains("symbolic link"),
+              "symlink structural rejection is not disabled outside root mode")
+    }
+
+    do {
+        let fs = MockUpdateOwnershipFileSystem()
+        let root = "/tmp/tailbar-work/extracted"
+        let app = root + "/Tailbar.app"
+        let special = root + "/SuspiciousFIFO"
+        fs.addDirectory(root)
+        fs.addDirectory(app, parent: root)
+        fs.addFile(special, parent: root, kind: .other, uid: 501, gid: 20, mode: 0o644)
+        var specialError = ""
+        do {
+            _ = try normalizeExtractedUpdateTree(rootPath: root,
+                                                 description: "Downloaded update archive",
+                                                 environment: fs.environment(euid: 0))
+            check(false, "special file inside extracted tree must be rejected")
+        } catch let error as UpdateOwnershipError {
+            specialError = error.localizedDescription
+        } catch {
+            check(false, "special file rejection threw unexpected error: \(error)")
+        }
+        check(specialError.contains("unsupported special file") && specialError.contains(special),
+              "special file rejection reports the offending path")
+        check(fs.chownCalls.isEmpty,
+              "special file preflight rejects before changing ownership")
+    }
+
+    do {
+        let (fs, tree) = makeMockExtractedTree()
+        fs.failChownPath = tree.executable
+        var chownError = ""
+        do {
+            _ = try normalizeExtractedUpdateTree(rootPath: tree.root,
+                                                 description: "Downloaded update archive",
+                                                 environment: fs.environment(euid: 0))
+            check(false, "chown failure must abort root normalization")
+        } catch let error as UpdateOwnershipError {
+            chownError = error.localizedDescription
+        } catch {
+            check(false, "chown failure threw unexpected error: \(error)")
+        }
+        check(chownError.contains("Could not set root ownership") && chownError.contains(tree.executable),
+              "chown failure aborts normalization and reports the path")
+    }
+
+    runUpdaterOwnershipTempIntegrationTests()
+}
+
+private struct MockExtractedTreePaths {
+    let root: String
+    let app: String
+    let infoPlist: String
+    let executable: String
+}
+
+private final class MockUpdateOwnershipFileSystem {
+    var entries: [String: UpdatePathEntryInfo] = [:]
+    var children: [String: [String]] = [:]
+    var chownCalls: [String] = []
+    var chownArguments: [(uid: UInt32, gid: UInt32)] = []
+    var failChownPath: String?
+
+    func addDirectory(_ path: String,
+                      parent: String? = nil,
+                      uid: UInt32 = 501,
+                      gid: UInt32 = 20,
+                      mode: mode_t = 0o755) {
+        entries[path] = UpdatePathEntryInfo(type: .directory, ownerUID: uid, groupGID: gid, mode: mode)
+        if children[path] == nil { children[path] = [] }
+        if let parent {
+            children[parent, default: []].append((path as NSString).lastPathComponent)
+        }
+    }
+
+    func addFile(_ path: String,
+                 parent: String,
+                 kind: UpdatePathEntryType = .regularFile,
+                 uid: UInt32 = 501,
+                 gid: UInt32 = 20,
+                 mode: mode_t = 0o644) {
+        entries[path] = UpdatePathEntryInfo(type: kind, ownerUID: uid, groupGID: gid, mode: mode)
+        children[parent, default: []].append((path as NSString).lastPathComponent)
+    }
+
+    func environment(euid: UInt32) -> UpdateOwnershipEnvironment {
+        UpdateOwnershipEnvironment(
+            effectiveUID: { euid },
+            entryInfo: { [weak self] path in self?.entries[path] },
+            directoryEntries: { [weak self] path in self?.children[path] },
+            setOwner: { [weak self] path, uid, gid in
+                guard let self else { return -1 }
+                self.chownCalls.append(path)
+                self.chownArguments.append((uid, gid))
+                if self.failChownPath == path { return -1 }
+                guard self.entries[path] != nil else { return -1 }
+                self.entries[path]?.ownerUID = uid
+                self.entries[path]?.groupGID = gid
+                return 0
+            }
+        )
+    }
+}
+
+private func makeMockExtractedTree(
+    uid: UInt32 = 501,
+    gid: UInt32 = 20
+) -> (MockUpdateOwnershipFileSystem, MockExtractedTreePaths) {
+    let fs = MockUpdateOwnershipFileSystem()
+    let root = "/tmp/tailbar-work/extracted"
+    let app = root + "/Tailbar.app"
+    let contents = app + "/Contents"
+    let macOS = contents + "/MacOS"
+    let resources = contents + "/Resources"
+    let helperResources = resources + "/Helper"
+    let helperTools = contents + "/Library/HelperTools"
+    let executable = macOS + "/Tailbar"
+    let infoPlist = contents + "/Info.plist"
+    let helper = helperTools + "/TailbarHelper"
+    let xray = helperTools + "/xray"
+    let wrapper = helperResources + "/tailscaled-wrapper.sh"
+    let plistTemplate = helperResources + "/app.tailbar.helperd.plist"
+    fs.addDirectory(root, uid: uid, gid: gid, mode: 0o700)
+    fs.addDirectory(app, parent: root, uid: uid, gid: gid)
+    fs.addDirectory(contents, parent: app, uid: uid, gid: gid)
+    fs.addDirectory(macOS, parent: contents, uid: uid, gid: gid)
+    fs.addFile(executable, parent: macOS, uid: uid, gid: gid, mode: 0o755)
+    fs.addFile(infoPlist, parent: contents, uid: uid, gid: gid, mode: 0o644)
+    fs.addDirectory(resources, parent: contents, uid: uid, gid: gid)
+    fs.addDirectory(helperResources, parent: resources, uid: uid, gid: gid)
+    fs.addFile(wrapper, parent: helperResources, uid: uid, gid: gid, mode: 0o755)
+    fs.addFile(plistTemplate, parent: helperResources, uid: uid, gid: gid, mode: 0o644)
+    fs.addDirectory(contents + "/Library", parent: contents, uid: uid, gid: gid)
+    fs.addDirectory(helperTools, parent: contents + "/Library", uid: uid, gid: gid)
+    fs.addFile(helper, parent: helperTools, uid: uid, gid: gid, mode: 0o755)
+    fs.addFile(xray, parent: helperTools, uid: uid, gid: gid, mode: 0o755)
+    let paths = MockExtractedTreePaths(root: root, app: app, infoPlist: infoPlist, executable: executable)
+    return (fs, paths)
+}
+
+private final class MockUpdateOwnershipOverlay {
+    var overrides: [String: (uid: UInt32, gid: UInt32)] = [:]
+    var chownCalls: [String] = []
+
+    func environment(euid: UInt32) -> UpdateOwnershipEnvironment {
+        let system = UpdateOwnershipEnvironment.system
+        return UpdateOwnershipEnvironment(
+            effectiveUID: { euid },
+            entryInfo: { [weak self] path in
+                guard var info = system.entryInfo(path) else { return nil }
+                if let owner = self?.overrides[path] {
+                    info.ownerUID = owner.uid
+                    info.groupGID = owner.gid
+                }
+                return info
+            },
+            directoryEntries: { path in system.directoryEntries(path) },
+            setOwner: { [weak self] path, uid, gid in
+                self?.chownCalls.append(path)
+                self?.overrides[path] = (uid, gid)
+                return 0
+            }
+        )
+    }
+}
+
+private func runUpdaterOwnershipTempIntegrationTests() {
+    func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+        selfTestCheck(condition(), message)
+    }
+    func runTool(_ executable: String, _ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return -1
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory
+        .appendingPathComponent("tailbar-updater-ownership-\(UUID().uuidString)", isDirectory: true)
+    do {
+        try fm.createDirectory(at: base, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+    } catch {
+        check(false, "temp integration fixture could not create temp directory: \(error.localizedDescription)")
+        return
+    }
+    defer { try? fm.removeItem(at: base) }
+
+    do {
+        let srcApp = base.appendingPathComponent("src/Tailbar.app", isDirectory: true)
+        let contents = srcApp.appendingPathComponent("Contents", isDirectory: true)
+        let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
+        let helperResources = contents.appendingPathComponent("Resources/Helper", isDirectory: true)
+        let helperTools = contents.appendingPathComponent("Library/HelperTools", isDirectory: true)
+        for directory in [macOS, helperResources, helperTools] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o755])
+        }
+        let executableData = Data("#!/bin/sh\necho tailbar-updater-ownership-fixture\n".utf8)
+        let executableURL = macOS.appendingPathComponent("Tailbar")
+        try executableData.write(to: executableURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
+        let infoURL = contents.appendingPathComponent("Info.plist")
+        let infoData = Data("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.10.4</string></dict></plist>".utf8)
+        try infoData.write(to: infoURL)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: infoURL.path)
+        let helperURL = helperTools.appendingPathComponent("TailbarHelper")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helperURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helperURL.path)
+        let plistURL = helperResources.appendingPathComponent("app.tailbar.helperd.plist")
+        try Data("plist\n".utf8).write(to: plistURL)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: plistURL.path)
+
+        let zipURL = base.appendingPathComponent("Tailbar-v0.10.4-macos-arm64.zip")
+        let archiveStatus = runTool("/usr/bin/ditto",
+                                    ["-c", "-k", "--keepParent", srcApp.path, zipURL.path])
+        check(archiveStatus == 0 && fm.fileExists(atPath: zipURL.path),
+              "temp integration: ditto archives non-root-owned fixture like a CI release ZIP")
+        let extracted = base.appendingPathComponent("extracted", isDirectory: true)
+        try fm.createDirectory(at: extracted, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        let extractStatus = runTool("/usr/bin/ditto", ["-x", "-k", zipURL.path, extracted.path])
+        check(extractStatus == 0 && fm.fileExists(atPath: extracted.appendingPathComponent("Tailbar.app").path),
+              "temp integration: ditto extracts archive into isolated private work directory")
+
+        let extractedApp = extracted.appendingPathComponent("Tailbar.app").path
+        let extractedExecutable = extractedApp + "/Contents/MacOS/Tailbar"
+        let extractedInfo = extractedApp + "/Contents/Info.plist"
+        let currentUID = UInt32(geteuid())
+        let overlay = MockUpdateOwnershipOverlay()
+        let simulatedRoot = overlay.environment(euid: 0)
+        var beforeError = ""
+        do {
+            _ = try requireUpdateDirectoryNotSymlink(path: extractedApp,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: simulatedRoot)
+            check(false, "simulated root must reject real non-root-extracted fixture before normalization")
+        } catch let error as UpdateOwnershipError {
+            beforeError = error.localizedDescription
+        } catch {
+            check(false, "temp integration pre-normalization threw unexpected error: \(error)")
+        }
+        if currentUID != 0 {
+            check(beforeError == "Downloaded Tailbar.app at \(extractedApp) is not owned by root",
+                  "temp integration: simulated root reproduces v0.10.2/v0.10.3 ownership failure")
+        } else {
+            check(beforeError.isEmpty,
+                  "temp integration: self-test running as root cannot reproduce non-root uid (pure mock covers it)")
+        }
+
+        do {
+            let result = try normalizeExtractedUpdateTree(rootPath: extracted.path,
+                                                          description: "Downloaded update archive",
+                                                          environment: simulatedRoot)
+            let overrides = overlay.overrides
+            check(result.entryCount == overrides.count &&
+                  result.ownershipChangeCount == overlay.chownCalls.count &&
+                  overrides.values.allSatisfy { $0.uid == 0 && $0.gid == 0 } &&
+                  overlay.chownCalls.contains(extractedApp) &&
+                  overlay.chownCalls.contains(extractedExecutable) &&
+                  overlay.chownCalls.contains(extractedInfo),
+                  "temp integration: simulated root normalizes extracted archive tree to root:wheel")
+            _ = try requireUpdateDirectoryNotSymlink(path: extractedApp,
+                                                     description: "Downloaded Tailbar.app",
+                                                     environment: simulatedRoot)
+            let infoEntry = try requireUpdateRegularFileNotSymlink(path: extractedInfo,
+                                                                   description: "Tailbar.app Info.plist",
+                                                                   environment: simulatedRoot)
+            let execEntry = try requireUpdateRegularFileNotSymlink(path: extractedExecutable,
+                                                                   description: "Tailbar executable",
+                                                                   environment: simulatedRoot)
+            check(infoEntry.ownerUID == 0 && execEntry.ownerUID == 0 &&
+                  (execEntry.mode & 0o111) != 0 && result.entryCount >= 8,
+                  "temp integration: root-mode validation pipeline passes after normalization")
+        } catch {
+            check(false, "temp integration root normalization/validation failed: \(error.localizedDescription)")
+        }
+
+        let executableAfter = try Data(contentsOf: URL(fileURLWithPath: extractedExecutable))
+        let attributesAfter = try fm.attributesOfItem(atPath: extractedExecutable)
+        let permissionsAfter = (attributesAfter[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        check(executableAfter == executableData && (permissionsAfter & 0o111) != 0,
+              "temp integration: normalization preserves extracted executable contents and mode")
+
+        if currentUID != 0 {
+            do {
+                let systemResult = try normalizeExtractedUpdateTree(rootPath: extracted.path,
+                                                                    description: "Downloaded update archive")
+                _ = try requireUpdateDirectoryNotSymlink(path: extractedApp,
+                                                         description: "Downloaded Tailbar.app")
+                let execEntry = try requireUpdateRegularFileNotSymlink(path: extractedExecutable,
+                                                                       description: "Tailbar executable")
+                check(systemResult.ownershipChangeCount == 0 &&
+                      execEntry.ownerUID == currentUID &&
+                      (execEntry.mode & 0o111) != 0,
+                      "temp integration: real non-root run leaves ownership untouched and validation passes")
+            } catch {
+                check(false, "temp integration real non-root run failed: \(error.localizedDescription)")
+            }
+        } else {
+            check(true, "temp integration: real non-root run skipped because self-test runs as root")
+        }
+
+        try? fm.removeItem(at: base)
+        check(!fm.fileExists(atPath: base.path),
+              "temp integration: temp archive/extracted fixture is removed")
+    } catch {
+        check(false, "temp integration failed: \(error.localizedDescription)")
+    }
 }

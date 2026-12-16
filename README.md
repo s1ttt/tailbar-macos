@@ -83,8 +83,11 @@ Built for Apple Silicon and macOS 15 or later.
   **Release notes**. The existing root helper downloads the release ZIP (capped
   at 200 MB) and its `.sha256` (capped at 1 MB), verifies the checksum,
   `codesign --verify --deep --strict`, expected identifiers and property lists,
-  installs `Tailbar.app` plus the embedded helper files, then restarts the
-  helper and relaunches the app — no Terminal, manual unzip or `sudo` prompt.
+  normalizes the extracted tree to `root:wheel` after `ditto` extraction
+  (rejecting symlinks/special files before changing ownership, preserving
+  contents and executable bits), installs `Tailbar.app` plus the embedded helper
+  files, then restarts the helper and relaunches the app — no Terminal, manual
+  unzip or `sudo` prompt.
   Installs are journaled: errors and interrupted phases roll back from backups
   (rollback failures are reported and backups retained for manual recovery).
   The previous app is kept as
@@ -119,7 +122,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.3 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.4 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -150,8 +153,18 @@ preserves existing settings, Tailscale state, exit-node preferences and Xray
 profiles/subscriptions. After installing v0.10.1+, future updates can be
 installed from **Settings → Tailbar updates** with one click (v0.10.2 hardened
 that updater; v0.10.3 fixes the post-update relaunch by dismissing modal sheets
-and waiting for the old PID to exit, and adds helper-side stale-app recovery so
-updating from v0.10.2 completes automatically).
+and waiting for the old PID to exit, and adds helper-side stale-app recovery;
+v0.10.4 fixes the root-ownership validation failure after `ditto` extracted a
+ZIP with a non-root CI uid, and includes all v0.10.3 fixes).
+
+**Important one-time install from v0.10.2/v0.10.3:** the installed
+v0.10.2/v0.10.3 helper rejects the extracted `Tailbar.app` with
+`Downloaded Tailbar.app ... is not owned by root`, so an in-app update from
+those versions to v0.10.4 cannot start the new helper. Install v0.10.4 once
+manually with the one-line `install-release.sh` command below (or
+`./install-release.sh --version 0.10.4` / `./install.sh` from a source
+checkout). After that single manual install, future in-app updates work
+normally.
 
 ### Manual DMG / ZIP install
 
@@ -272,7 +285,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (540 passing checks in v0.10.3) without modifying routes, DNS, pf or VPN
+layers (562 passing checks in v0.10.4) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs
