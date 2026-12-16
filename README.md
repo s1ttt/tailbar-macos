@@ -94,7 +94,14 @@ Built for Apple Silicon and macOS 15 or later.
   in-progress helper update after launch/refresh and retries Xray Auto-connect
   when the helper becomes available; manual off/disable clears that retry. If
   the LaunchDaemon plist content changes, an ephemeral launchd job reloads it;
-  otherwise the normal helper restart is used. In-app updates verify code
+  otherwise the normal helper restart is used. Before relaunching after an
+  update the app dismisses Settings/Diagnostics sheets and attached sheets,
+  then a detached watcher waits for the old PID to exit (polling `kill -0` for
+  up to 10 s, escalating to SIGTERM after 3 s and SIGKILL after 5 s) before
+  opening the new app. On startup the helper also recovers a stale pre-update
+  app process when `.installed` matches the current bundle, terminates only
+  that stale process and opens the new app in the console user's GUI session
+  without duplicating an already-running instance. In-app updates verify code
   signature **integrity** and identities, not an Apple publisher identity:
   ad-hoc community releases rely on the pinned GitHub repository over HTTPS and
   the release SHA-256 file; publisher authentication requires Developer ID
@@ -112,7 +119,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.2 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.3 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -141,9 +148,10 @@ are removed automatically. There is no separate services download;
 `--with-services` is accepted as a deprecated compatibility alias. Upgrading
 preserves existing settings, Tailscale state, exit-node preferences and Xray
 profiles/subscriptions. After installing v0.10.1+, future updates can be
-installed from **Settings → Tailbar updates** with one click (v0.10.2 hardens
-that updater: restart race/Auto-connect retry, journaled rollback/recovery,
-safe staging, plist reload and dynamic helper resources).
+installed from **Settings → Tailbar updates** with one click (v0.10.2 hardened
+that updater; v0.10.3 fixes the post-update relaunch by dismissing modal sheets
+and waiting for the old PID to exit, and adds helper-side stale-app recovery so
+updating from v0.10.2 completes automatically).
 
 ### Manual DMG / ZIP install
 
@@ -264,7 +272,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (520 passing checks in v0.10.2) without modifying routes, DNS, pf or VPN
+layers (540 passing checks in v0.10.3) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs

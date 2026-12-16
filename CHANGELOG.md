@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.10.3 — in-app relaunch recovery and stale-app cleanup (2026-12-16)
+
+- **Fixed v0.10.2 in-app update relaunch:** while the Settings sheet was open,
+  `NSApp.terminate(nil)` was aborted by AppKit (`App termination blocked by
+  modal sheet`), the old PID stayed alive and `open -a` could not launch the
+  new bundle. The app now clears `model.sheet`, ends attached sheets/aborts a
+  modal session, lets SwiftUI/AppKit finish dismissal and terminates with
+  `.terminateNow` (without disconnecting Tailscale/Xray). The detached shell
+  watcher now receives the old PID and polls `kill -0` every 0.1 s for up to
+  10 s, escalating to `SIGTERM` after 3 s and `SIGKILL` after 5 s, and only
+  then runs `open -a /Applications/Tailbar.app` (`open -n` fallback).
+- **Helper-side stale-app recovery (upgrade from v0.10.2/older buggy builds):**
+  after normal startup recovery, a helper seeing persisted `.installed`
+  status matching the current app version waits a short grace period, then
+  identifies stale Tailbar.app GUI processes (started before `updatedAt` or
+  launched from a different/backup bundle path), ignoring helper/xray/shells
+  and its own PID. Stale processes get `SIGTERM`, then `SIGKILL` if needed;
+  the new app is opened only if the current app is not already running, via
+  `/bin/launchctl asuser <consoleUID> /usr/bin/open -a /Applications/Tailbar.app`.
+  The recovery is idempotent, logs its actions, leaves `.installed` on failure
+  and does nothing on the live v0.10.2 state where the app started after
+  `updatedAt` from the current bundle.
+- **Tests and docs:** added pure self-tests for relaunch command generation
+  and stale-process parsing/selection (`540` passing checks), plus updated
+  README/INSTALL/release notes.
+
 ## 0.10.2 — updater hardening, recovery and exit-node route fix (2026-12-16)
 
 - **Exit-node routing (R1, parallel fix):** the route watchdog now reliably

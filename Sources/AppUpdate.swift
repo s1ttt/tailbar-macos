@@ -340,7 +340,7 @@ extension AppDelegate {
         appUpdatePolling = false
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep 1; /usr/bin/open -a /Applications/Tailbar.app"]
+        process.arguments = ["-c", makeAppRelaunchShellCommand(oldPID: getpid())]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -354,7 +354,21 @@ extension AppDelegate {
             updateDashboard()
             return
         }
-        NSApp.terminate(nil)
+
+        // Dismiss SwiftUI sheets (Settings/Diagnostics) and any AppKit
+        // attached sheet before asking AppKit to terminate. A still-attached
+        // modal sheet makes AppKit abort termination ("App termination blocked
+        // by modal sheet"), leaving the old process alive so LaunchServices
+        // cannot start the new app. Give SwiftUI/AppKit a runloop turn to
+        // finish the dismissal, then re-scan and terminate. The external
+        // watcher independently waits for this PID to exit and escalates if
+        // termination is still blocked.
+        dismissModalWindowsForUpdateRelaunch()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            self.dismissModalWindowsForUpdateRelaunch()
+            NSApp.terminate(nil)
+        }
     }
 }
 

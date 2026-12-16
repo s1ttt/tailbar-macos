@@ -24,6 +24,61 @@ enum TailbarUpdateConstants {
     static let helperUnreachableTimeoutSeconds: TimeInterval = 120
 }
 
+enum TailbarRelaunchPolicy {
+    /// The external relaunch watcher polls `kill -0` every 0.1 s for up to
+    /// 10 s. It sends SIGTERM if the old app is still alive after 3 s and
+    /// SIGKILL after 5 s, then opens the new app once the old PID is gone (or
+    /// the 10 s wait expires).
+    static let pollIntervalSeconds = "0.1"
+    static let maxWaitTicks = 100
+    static let terminateAtTick = 30
+    static let killAtTick = 50
+}
+
+func shellSingleQuoted(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// Builds the detached shell command used to relaunch Tailbar after an
+/// in-app update. It waits for the old app PID (passed via `getpid()` by the
+/// caller) to actually exit instead of relying on a fixed `sleep 1`, because
+/// LaunchServices refuses to open a new instance while the old process is
+/// still alive. If AppKit termination is unexpectedly blocked (for example by
+/// a modal sheet), the watcher escalates to SIGTERM and then SIGKILL for that
+/// exact PID before opening the new app. `open -n` is only a fallback.
+func makeAppRelaunchShellCommand(
+    oldPID: Int32,
+    appBundlePath: String = TailbarUpdateConstants.appBundlePath
+) -> String {
+    let app = shellSingleQuoted(appBundlePath)
+    let interval = TailbarRelaunchPolicy.pollIntervalSeconds
+    let maxTicks = TailbarRelaunchPolicy.maxWaitTicks
+    let termTick = TailbarRelaunchPolicy.terminateAtTick
+    let killTick = TailbarRelaunchPolicy.killAtTick
+    return """
+    old_pid=\(oldPID)
+    app=\(app)
+    i=0
+    term_sent=0
+    kill_sent=0
+    while [ "$i" -lt \(maxTicks) ] && /bin/kill -0 "$old_pid" 2>/dev/null; do
+      if [ "$i" -eq \(termTick) ] && [ "$term_sent" -eq 0 ]; then
+        /bin/kill -TERM "$old_pid" 2>/dev/null || true
+        term_sent=1
+      fi
+      if [ "$i" -eq \(killTick) ] && [ "$kill_sent" -eq 0 ]; then
+        /bin/kill -KILL "$old_pid" 2>/dev/null || true
+        kill_sent=1
+      fi
+      /bin/sleep \(interval)
+      i=$((i+1))
+    done
+    if ! /usr/bin/open -a "$app" >/dev/null 2>&1; then
+      /usr/bin/open -n -a "$app" >/dev/null 2>&1 || true
+    fi
+    """
+}
+
 enum AppUpdatePhase: String, Codable, Equatable {
     case idle
     case checking
@@ -412,6 +467,95 @@ func classifyAppUpdateStatus(_ status: AppUpdateStatus, installedVersion: String
         let message = status.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return .failed(message.isEmpty ? "Update failed" : message)
     }
+}
+
+// MARK: - Stale Tailbar.app process recovery after an update
+
+struct TailbarAppProcess: Equatable {
+    let pid: Int32
+    let uid: UInt32
+    let startedAt: TimeInterval
+    let executablePath: String
+}
+
+struct TailbarStaleAppEvaluation: Equatable {
+    let stale: [TailbarAppProcess]
+    let currentAppRunning: Bool
+}
+
+/// Parses `LC_ALL=C /bin/ps -axo pid=,uid=,lstart=,comm=` output. `lstart`
+/// is used instead of BSD `etimes` because macOS `ps` does not implement the
+/// Linux `etimes` keyword. The command path is the remainder of the line so
+/// paths containing spaces are preserved.
+func parseTailbarProcessList(_ output: String, timeZone: TimeZone = .current) -> [TailbarAppProcess] {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+
+    var result: [TailbarAppProcess] = []
+    for rawLine in output.split(whereSeparator: \.isNewline) {
+        let tokens = rawLine.split(whereSeparator: \.isWhitespace)
+        guard tokens.count >= 8,
+              let pid = Int32(tokens[0]),
+              let uid = UInt32(tokens[1]) else { continue }
+        let startText = tokens[2...6].joined(separator: " ")
+        guard let startDate = formatter.date(from: startText) else { continue }
+        let executablePath = tokens[7...].joined(separator: " ")
+        guard executablePath.hasPrefix("/") else { continue }
+        result.append(TailbarAppProcess(pid: pid,
+                                        uid: uid,
+                                        startedAt: startDate.timeIntervalSince1970,
+                                        executablePath: executablePath))
+    }
+    return result
+}
+
+func isTailbarAppExecutablePath(_ path: String) -> Bool {
+    let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+    return normalized.hasSuffix("/Contents/MacOS/Tailbar")
+}
+
+/// Selects only running Tailbar.app GUI processes that belong to a stale
+/// installation. The helper binary (`TailbarHelper`), xray, shells, the
+/// caller's own PID and unrelated binaries are ignored. A process is fresh
+/// only when it executes the current `/Applications/Tailbar.app` executable
+/// and started at or after the persisted install timestamp; everything else
+/// (started before the install from the moved/backup bundle, or started from a
+/// different bundle path) is stale. This keeps the live v0.10.2 state safe:
+/// an app started after `.installed` from the current bundle is never killed.
+func selectStaleTailbarAppProcesses(
+    processes: [TailbarAppProcess],
+    currentAppExecutablePath: String,
+    installedAt: TimeInterval,
+    ownPID: Int32
+) -> TailbarStaleAppEvaluation {
+    let currentPath = URL(fileURLWithPath: currentAppExecutablePath).standardizedFileURL.path
+    var stale: [TailbarAppProcess] = []
+    var currentAppRunning = false
+    for process in processes {
+        guard process.pid > 1, process.pid != ownPID else { continue }
+        guard isTailbarAppExecutablePath(process.executablePath) else { continue }
+        let path = URL(fileURLWithPath: process.executablePath).standardizedFileURL.path
+        if path == currentPath && process.startedAt >= installedAt {
+            currentAppRunning = true
+        } else {
+            stale.append(process)
+        }
+    }
+    return TailbarStaleAppEvaluation(stale: stale.sorted { $0.pid < $1.pid },
+                                     currentAppRunning: currentAppRunning)
+}
+
+func shouldRunStaleAppRecoveryAfterStartup(status: AppUpdateStatus,
+                                            currentAppVersion: String?) -> Bool {
+    guard status.phase == .installed,
+          let target = normalizedAppVersion(status.targetVersion),
+          let current = normalizedAppVersion(currentAppVersion),
+          target == current,
+          let updatedAt = status.updatedAt,
+          updatedAt > 0 else { return false }
+    return true
 }
 
 // MARK: - Helper bundle install planning

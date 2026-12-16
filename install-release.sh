@@ -9,7 +9,7 @@
 #                     embedded in Tailbar.app and installed by this script as
 #                     app.tailbar.helperd, so no separate services download is
 #                     needed. Legacy root LaunchDaemons are migrated away.
-#   --version X.Y.Z   Install a specific release version (e.g. 0.10.2) instead of the latest.
+#   --version X.Y.Z   Install a specific release version (e.g. 0.10.3) instead of the latest.
 #   --no-launch       Do not open Tailbar.app after installing.
 #   -h, --help        Show this help message.
 
@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
       shift
       VERSION="${1:-}"
       VERSION="${VERSION#v}"
-      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.10.2)" >&2; exit 1; }
+      [ -n "$VERSION" ] || { echo "Error: --version requires a value (e.g. 0.10.3)" >&2; exit 1; }
       ;;
     --no-launch) LAUNCH=false ;;
     -h|--help)

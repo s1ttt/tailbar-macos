@@ -144,6 +144,23 @@ extension AppDelegate {
         return .terminateLater
     }
 
+    /// Closes SwiftUI sheets (Settings/Diagnostics) and any AppKit attached
+    /// sheet / modal session before an update relaunch terminates the app.
+    /// AppKit refuses `NSApp.terminate(nil)` while a modal sheet is attached.
+    func dismissModalWindowsForUpdateRelaunch() {
+        dashboard?.model.sheet = nil
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+                sheet.orderOut(nil)
+            }
+        }
+        if let modal = NSApp.modalWindow {
+            NSApp.abortModal()
+            modal.orderOut(nil)
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         terminating = true
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }

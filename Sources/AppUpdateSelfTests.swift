@@ -340,4 +340,138 @@ func runAppUpdateSelfTests() {
           "failed helper status surfaces its error in the app")
     check(classifyAppUpdateStatus(AppUpdateStatus(phase: .idle), installedVersion: "0.10.1") == .ignore,
           "idle helper status is ignored")
+
+    // External inline-update relaunch command: waits for the old PID, escalates
+    // after a grace period and only then opens the new app (with -n fallback).
+    let relaunchCommand = makeAppRelaunchShellCommand(oldPID: 43210)
+    check(relaunchCommand.contains("old_pid=43210"), "relaunch command embeds the old app PID")
+    check(relaunchCommand.contains("/bin/kill -0 \"$old_pid\""), "relaunch command waits for the old PID to exit")
+    check(relaunchCommand.contains("/bin/sleep 0.1") &&
+          relaunchCommand.contains("-lt 100") &&
+          TailbarRelaunchPolicy.maxWaitTicks == 100 &&
+          TailbarRelaunchPolicy.terminateAtTick == 30 &&
+          TailbarRelaunchPolicy.killAtTick == 50,
+          "relaunch command polls every 0.1s up to 10s with SIGTERM at 3s and SIGKILL at 5s")
+    let termRange = relaunchCommand.range(of: "/bin/kill -TERM \"$old_pid\"")
+    let killRange = relaunchCommand.range(of: "/bin/kill -KILL \"$old_pid\"")
+    let openRange = relaunchCommand.range(of: "/usr/bin/open -a \"$app\"")
+    check(termRange != nil && killRange != nil && openRange != nil &&
+          termRange!.lowerBound < killRange!.lowerBound &&
+          killRange!.lowerBound < openRange!.lowerBound,
+          "relaunch command sends SIGTERM then SIGKILL before opening the new app")
+    check(relaunchCommand.contains("app='/Applications/Tailbar.app'") &&
+          relaunchCommand.contains("/usr/bin/open -n -a \"$app\""),
+          "relaunch command opens /Applications/Tailbar.app with -n only as fallback")
+    let customRelaunch = makeAppRelaunchShellCommand(oldPID: 7, appBundlePath: "/Apps/It's Tailbar.app")
+    check(customRelaunch.contains("app='/Apps/It'\\''s Tailbar.app'"),
+          "relaunch command shell-quotes an app path with an apostrophe")
+
+    // Stale Tailbar.app recovery parsing/selection (helper startup migration
+    // from v0.10.2 and older updater relaunch bugs).
+    var gmtCalendar = Calendar(identifier: .gregorian)
+    gmtCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    func gmtEpoch(_ year: Int, _ month: Int, _ day: Int,
+                  _ hour: Int, _ minute: Int, _ second: Int) -> TimeInterval {
+        let components = DateComponents(year: year, month: month, day: day,
+                                        hour: hour, minute: minute, second: second)
+        return gmtCalendar.date(from: components)!.timeIntervalSince1970
+    }
+    let samplePS = """
+        101   501 Wed Dec 16 13:50:00 2026 /Applications/Tailbar.app/Contents/MacOS/Tailbar
+        202   501 Wed Dec 16 13:58:08 2026 /Applications/Tailbar.app/Contents/MacOS/Tailbar
+        303   501 Wed Dec 16 13:55:40 2026 /Applications/Tailbar.app.backup-update-20261216-135539-aaaaaaaa/Contents/MacOS/Tailbar
+        404     0 Wed Dec 16 13:40:00 2026 /Library/PrivilegedHelperTools/app.tailbar.helper/TailbarHelper
+        505   501 Wed Dec 16 13:55:41 2026 /Users/some user/My Tailbar.app/Contents/MacOS/Tailbar
+        606   501 Wed Dec 16 13:40:00 2026 /usr/local/bin/Tailbar
+        malformed line
+        """
+    let parsedProcesses = parseTailbarProcessList(samplePS, timeZone: TimeZone(secondsFromGMT: 0)!)
+    check(parsedProcesses.count == 6, "process list parser skips malformed lines and parses fields")
+    check(parsedProcesses.first?.pid == 101 && parsedProcesses.first?.uid == 501 &&
+          parsedProcesses.first?.startedAt == gmtEpoch(2026, 12, 16, 13, 50, 0) &&
+          parsedProcesses.first?.executablePath == "/Applications/Tailbar.app/Contents/MacOS/Tailbar",
+          "process list parser reads pid/uid/lstart and executable path")
+    check(parsedProcesses.contains { $0.pid == 505 && $0.executablePath == "/Users/some user/My Tailbar.app/Contents/MacOS/Tailbar" },
+          "process list parser preserves executable paths containing spaces")
+    let installedAt = gmtEpoch(2026, 12, 16, 13, 55, 43)
+    let currentAppPath = "/Applications/Tailbar.app/Contents/MacOS/Tailbar"
+    let emptyEvaluation = selectStaleTailbarAppProcesses(
+        processes: [],
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 999
+    )
+    check(emptyEvaluation.stale.isEmpty && !emptyEvaluation.currentAppRunning,
+          "stale-app selection returns empty when no Tailbar process is running")
+    let freshOnly = selectStaleTailbarAppProcesses(
+        processes: [TailbarAppProcess(pid: 202, uid: 501, startedAt: gmtEpoch(2026, 12, 16, 13, 58, 8),
+                                      executablePath: currentAppPath)],
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 999
+    )
+    check(freshOnly.stale.isEmpty && freshOnly.currentAppRunning,
+          "current-app process started after updatedAt is not stale (live v0.10.2 state)")
+    let staleEvaluation = selectStaleTailbarAppProcesses(
+        processes: parsedProcesses,
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 999
+    )
+    check(staleEvaluation.stale.map(\.pid) == [101, 303, 505],
+          "old pre-update process and processes from other/backup bundle paths are stale")
+    check(staleEvaluation.currentAppRunning,
+          "new current-app process after updatedAt is recognized as already running")
+    check(selectStaleTailbarAppProcesses(
+        processes: [
+            TailbarAppProcess(pid: 303, uid: 501, startedAt: gmtEpoch(2026, 12, 16, 13, 58, 9),
+                              executablePath: "/Applications/Tailbar.app.backup-update-x/Contents/MacOS/Tailbar"),
+        ],
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 999
+    ).stale.map(\.pid) == [303],
+          "process from a different bundle path is stale even if started after updatedAt")
+    let ignored = selectStaleTailbarAppProcesses(
+        processes: [
+            TailbarAppProcess(pid: 1, uid: 0, startedAt: 1, executablePath: currentAppPath),
+            TailbarAppProcess(pid: 999, uid: 0, startedAt: 1, executablePath: currentAppPath),
+            TailbarAppProcess(pid: 404, uid: 0, startedAt: 1,
+                              executablePath: "/Library/PrivilegedHelperTools/app.tailbar.helper/TailbarHelper"),
+            TailbarAppProcess(pid: 405, uid: 0, startedAt: 1,
+                              executablePath: "/Applications/Tailbar.app/Contents/Library/HelperTools/xray"),
+            TailbarAppProcess(pid: 606, uid: 501, startedAt: 1, executablePath: "/usr/local/bin/Tailbar"),
+            TailbarAppProcess(pid: 607, uid: 501, startedAt: 1, executablePath: "/bin/sh"),
+        ],
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 999
+    )
+    check(ignored.stale.isEmpty && !ignored.currentAppRunning,
+          "stale-app selection ignores helper/xray/shells/other binaries/own PID and pid 1")
+    let ownPIDOld = selectStaleTailbarAppProcesses(
+        processes: [TailbarAppProcess(pid: 777, uid: 0, startedAt: installedAt - 100,
+                                      executablePath: currentAppPath)],
+        currentAppExecutablePath: currentAppPath,
+        installedAt: installedAt,
+        ownPID: 777
+    )
+    check(ownPIDOld.stale.isEmpty,
+          "stale-app selection never kills the helper's own PID even with a matching path")
+    check(shouldRunStaleAppRecoveryAfterStartup(
+        status: AppUpdateStatus(phase: .installed, targetVersion: "0.10.2", updatedAt: installedAt),
+        currentAppVersion: "0.10.2"
+    ), "stale-app recovery runs on startup for installed status matching the current app version")
+    check(!shouldRunStaleAppRecoveryAfterStartup(
+        status: AppUpdateStatus(phase: .installed, targetVersion: "0.10.2", updatedAt: installedAt),
+        currentAppVersion: "0.10.1"
+    ), "stale-app recovery skips installed status when installed app version does not match target")
+    check(!shouldRunStaleAppRecoveryAfterStartup(
+        status: AppUpdateStatus(phase: .installed, targetVersion: "0.10.2", updatedAt: nil),
+        currentAppVersion: "0.10.2"
+    ), "stale-app recovery skips installed status without an updatedAt timestamp")
+    check(!shouldRunStaleAppRecoveryAfterStartup(
+        status: AppUpdateStatus(phase: .failed, targetVersion: "0.10.2", updatedAt: installedAt),
+        currentAppVersion: "0.10.2"
+    ), "stale-app recovery skips failed status")
 }

@@ -96,6 +96,22 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   the updated plist and removes its own job/plist; unchanged plists use the
   normal KeepAlive helper restart. The app adopts in-progress updates on
   launch/refresh and polls up to 30 minutes.
+- **Relaunch and stale-app recovery:** before terminating for an update the app
+  clears the SwiftUI sheet and ends any attached AppKit sheets/modal session so
+  AppKit does not abort termination. A detached shell watcher receives the old
+  app PID and polls `kill -0` every 0.1 s for up to 10 s (SIGTERM at 3 s,
+  SIGKILL at 5 s if still alive), then opens `/Applications/Tailbar.app` once
+  the old PID is gone (`open -n` only as a fallback). On helper startup with a
+  persisted `.installed` status matching the installed app version, the helper
+  waits a short grace period and then terminates only stale Tailbar.app GUI
+  processes (started before the status install timestamp or running from a
+  different/backup bundle path; helper, xray, shell and its own PID are
+  ignored), and opens the new app in the console user's GUI session with
+  `/bin/launchctl asuser <uid> /usr/bin/open -a /Applications/Tailbar.app`. The
+  recovery is idempotent, logs its actions, does not mark the update failed if
+  no console user is available, and does nothing when no stale process exists
+  or the current app is already running. This lets an update from v0.10.2
+  finish automatically once the new v0.10.3 helper starts.
 - **Release notes** opens the GitHub release page.
 
 Tailscale reconnects briefly while the helper restarts; an active Xray tunnel
@@ -122,13 +138,13 @@ fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.2-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.3-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.2-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.2-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.3-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.3-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -160,7 +176,7 @@ and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ```sh
 ./build.sh
-./Tailbar.app/Contents/MacOS/Tailbar --self-test
+./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 540 passing checks in v0.10.3
 codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```
