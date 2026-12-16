@@ -22,7 +22,7 @@
 - **Ping via Proxy GET:** temporary per-server Xray outbounds, keepalive with
   two HTTP GETs, best time wins, default 10 concurrent servers (1–50), custom
   test URL, 2xx-only results, no redirects, cancellation. Imported raw JSON
-  configs are not pingable.
+  configs are pingable when a single proxy outbound can be extracted.
 - **Xray TUN outer tunnel:** Tailscale runs on top of Xray TUN (or inside a
   Tailscale exit node) with scoped tailscaled underlay routes, tailnet/MagicDNS
   pinning, Happ/INCY conflict handling, fail-closed pf anchor

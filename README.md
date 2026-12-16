@@ -76,8 +76,8 @@ Built for Apple Silicon and macOS 15 or later.
   (`com.apple/tailbar-xray-failclosed`) blocks direct physical egress while
   Xray is enabled, including during startup, crash or restart; routes,
   markers and DNS are cleaned up on stop, quit, helper exit and wake. The
-  watchdog handles the Xray TUN appearing or disappearing and restarting
-  `tailscaled` into Xray route mode.
+  watchdog handles the Xray TUN appearing or disappearing, while `tailscaled`
+  follows the default-interface change through its own network monitor.
 - The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
   **INCY TUN + Tailscale exit node**, **Happ TUN + exit node** and Xray TUN
   setups. The installer places this **one** embedded root helper as a single
@@ -93,8 +93,8 @@ exit node.
 
 **v0.10.0 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
-Xray in TUN mode and has no system proxy mode yet; ping is not available for
-imported raw Xray JSON configs.
+Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
+configs can be pinged only when a single proxy outbound can be extracted.
 The legacy route helper and Xray exit-node redirection are IPv4-centric for
 exit-node traffic; the pf anchor relies on the stock `/etc/pf.conf`
 `anchor "com.apple/*"` wildcard. See [Xray architecture](docs/XRAY.md) and
