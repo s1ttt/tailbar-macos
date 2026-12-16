@@ -30,6 +30,7 @@ final class HelperUpdater {
     private let log: Log
     private let onRestartRequested: (_ reloadPlist: Bool) -> Void
     private let reloadLaunchdPlist: (_ plistPath: String, _ waitForCurrentProcessExit: Bool) -> Void
+    private let recoveryEnvironment: HelperStaleAppRecoveryEnvironment
     private let stateQueue = DispatchQueue(label: "app.tailbar.helper.update-state")
     private let workQueue = DispatchQueue(label: "app.tailbar.helper.update-work", qos: .utility)
     private var status: AppUpdateStatus
@@ -42,7 +43,8 @@ final class HelperUpdater {
         statusPath: String = TailbarUpdateConstants.updateStatusPath,
         log: @escaping Log,
         onRestartRequested: @escaping (_ reloadPlist: Bool) -> Void,
-        reloadLaunchdPlist: @escaping (_ plistPath: String, _ waitForCurrentProcessExit: Bool) -> Void = HelperLaunchdPlistReload.schedule
+        reloadLaunchdPlist: @escaping (_ plistPath: String, _ waitForCurrentProcessExit: Bool) -> Void = HelperLaunchdPlistReload.schedule,
+        recoveryEnvironment: HelperStaleAppRecoveryEnvironment = HelperStaleAppRecoveryEnvironment()
     ) {
         self.appBundlePath = appBundlePath
         self.helperDirectoryPath = helperDirectoryPath
@@ -52,6 +54,7 @@ final class HelperUpdater {
         self.log = log
         self.onRestartRequested = onRestartRequested
         self.reloadLaunchdPlist = reloadLaunchdPlist
+        self.recoveryEnvironment = recoveryEnvironment
         self.status = AppUpdateStatus(phase: .idle, updatedAt: Date().timeIntervalSince1970)
 
         if let data = FileManager.default.contents(atPath: statusPath),
@@ -59,6 +62,109 @@ final class HelperUpdater {
             self.status = loaded
         }
         recoverOnStartup()
+        scheduleStaleAppRecoveryAfterStartup()
+    }
+
+    // MARK: - Stale Tailbar.app recovery after update
+
+    /// When the helper starts with an `.installed` status whose target matches
+    /// the currently installed `/Applications/Tailbar.app`, an old app
+    /// process may have survived the update (for example a v0.10.2 app whose
+    /// `NSApp.terminate` was blocked by a modal Settings sheet). Wait a short
+    /// grace period so the normal new-app relaunch can finish, then let
+    /// `runStaleAppRecovery` terminate only stale processes and open the new
+    /// app once in the console user's GUI session.
+    private func scheduleStaleAppRecoveryAfterStartup() {
+        let snapshot = stateQueue.sync { status }
+        guard shouldRunStaleAppRecoveryAfterStartup(
+            status: snapshot,
+            currentAppVersion: readBundleVersion(at: appBundlePath)
+        ), let installedAt = snapshot.updatedAt else { return }
+        let delay = recoveryEnvironment.startupDelay
+        workQueue.asyncAfter(deadline: .now() + max(0, delay)) { [weak self] in
+            self?.runStaleAppRecovery(installedAt: installedAt)
+        }
+    }
+
+    /// Idempotent: if no stale app process exists (or the current app is
+    /// already running), nothing is killed or launched. Status is left
+    /// `.installed` even when no console user is available or `open` fails;
+    /// failures are only logged so the helper remains healthy.
+    func runStaleAppRecovery(installedAt: TimeInterval) {
+        let env = recoveryEnvironment
+        let currentPath = appBundlePath + "/Contents/MacOS/Tailbar"
+        let initial = selectStaleTailbarAppProcesses(
+            processes: env.listProcesses(),
+            currentAppExecutablePath: currentPath,
+            installedAt: installedAt,
+            ownPID: getpid()
+        )
+        guard !initial.stale.isEmpty else {
+            if initial.currentAppRunning {
+                log("update: stale-app recovery: current Tailbar.app is already running; nothing to do")
+            } else {
+                log("update: stale-app recovery: no stale Tailbar process found; nothing to do")
+            }
+            return
+        }
+
+        for process in initial.stale {
+            log("update: stale-app recovery: terminating stale Tailbar pid \(process.pid) (path \(process.executablePath))")
+            env.sendSignal(process.pid, SIGTERM)
+        }
+        waitForStaleProcessExit(pids: initial.stale.map(\.pid),
+                                timeout: env.terminationGrace,
+                                env: env)
+        let afterTerm = initial.stale.filter { env.isProcessAlive($0.pid) }
+        for process in afterTerm {
+            log("update: stale-app recovery: stale Tailbar pid \(process.pid) still alive after SIGTERM; sending SIGKILL")
+            env.sendSignal(process.pid, SIGKILL)
+        }
+        if !afterTerm.isEmpty {
+            waitForStaleProcessExit(pids: afterTerm.map(\.pid),
+                                    timeout: env.killGrace,
+                                    env: env)
+            for process in afterTerm where env.isProcessAlive(process.pid) {
+                log("update: stale-app recovery: stale Tailbar pid \(process.pid) is still present after SIGKILL")
+            }
+        }
+
+        let after = selectStaleTailbarAppProcesses(
+            processes: env.listProcesses(),
+            currentAppExecutablePath: currentPath,
+            installedAt: installedAt,
+            ownPID: getpid()
+        )
+        if after.currentAppRunning {
+            log("update: stale-app recovery: current Tailbar.app is already running; skipping launch")
+            return
+        }
+        if after.stale.contains(where: { env.isProcessAlive($0.pid) }) {
+            log("update: stale-app recovery: a stale Tailbar process is still alive; skipping launch")
+            return
+        }
+        guard let consoleUID = env.consoleUserUID() else {
+            log("update: stale-app recovery: no console GUI user available; skipping launch of \(appBundlePath)")
+            return
+        }
+        if env.launchApp(appBundlePath, consoleUID) {
+            log("update: stale-app recovery: launched Tailbar.app in console user session (uid \(consoleUID))")
+        } else {
+            log("update: stale-app recovery: failed to launch Tailbar.app as console user uid \(consoleUID)")
+        }
+    }
+
+    private func waitForStaleProcessExit(pids: [Int32],
+                                         timeout: TimeInterval,
+                                         env: HelperStaleAppRecoveryEnvironment) {
+        guard timeout > 0, !pids.isEmpty else { return }
+        let interval = 0.1
+        var waited = 0.0
+        while waited < timeout {
+            if !pids.contains(where: { env.isProcessAlive($0) }) { return }
+            env.sleep(interval)
+            waited += interval
+        }
     }
 
     // MARK: - Startup recovery / cleanup
