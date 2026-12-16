@@ -78,6 +78,13 @@ Built for Apple Silicon and macOS 15 or later.
   markers and DNS are cleaned up on stop, quit, helper exit and wake. The
   watchdog handles the Xray TUN appearing or disappearing, while `tailscaled`
   follows the default-interface change through its own network monitor.
+- **In-app updates:** **Settings → Tailbar updates** checks the official GitHub
+  release feed and offers **Check for updates**, **Update to vX.Y.Z** and
+  **Release notes**. The existing root helper downloads the release ZIP and its
+  `.sha256`, verifies the checksum and `codesign --verify --deep --strict`,
+  installs `Tailbar.app` plus the embedded helper, Xray and workers, then
+  restarts the helper and relaunches the app — no Terminal, manual unzip or
+  `sudo` prompt. The previous app bundle is kept as a timestamped backup.
 - The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
   **INCY TUN + Tailscale exit node**, **Happ TUN + exit node** and Xray TUN
   setups. The installer places this **one** embedded root helper as a single
@@ -91,7 +98,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.0 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.1 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -119,7 +126,8 @@ The installer asks for **`sudo`** once to replace the single root LaunchDaemon
 are removed automatically. There is no separate services download;
 `--with-services` is accepted as a deprecated compatibility alias. Upgrading
 preserves existing settings, Tailscale state, exit-node preferences and Xray
-profiles/subscriptions.
+profiles/subscriptions. After installing v0.10.1+, future updates can be
+installed from **Settings → Tailbar updates** with one click.
 
 ### Manual DMG / ZIP install
 
@@ -197,7 +205,9 @@ only to the endpoints you configure; subscription URLs and credentials are
 never logged. The per-install HWID is generated locally and only sent when
 **Send HWID** is enabled. Tailscale itself handles Tailscale authentication;
 Xray handles proxied traffic. There is no project-specific analytics or
-telemetry endpoint. The automatic network repair checks reachability with an
+telemetry endpoint. The in-app updater contacts GitHub's release API and
+release download assets only when you check for or install an update. The
+automatic network repair checks reachability with an
 HTTP request to `captive.apple.com`, the URL macOS itself probes; Xray ping
 requests go only to a configurable test URL (default
 `https://www.gstatic.com/generate_204`). Turning those features off stops the
@@ -233,8 +243,9 @@ pinned Xray-core v26.11.9 archive with SHA-256 verification (cached in
 and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
-signature for distribution. Self-tests cover the app and Xray layers (448
-passing checks in v0.10.0) without modifying routes, DNS, pf or VPN settings.
+signature for distribution. Self-tests cover the app, Xray and in-app updater
+layers (478 passing checks in v0.10.1) without modifying routes, DNS, pf or VPN
+settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs
 `Tailbar.app` in `/Applications`, removes legacy LaunchDaemons/scripts if
