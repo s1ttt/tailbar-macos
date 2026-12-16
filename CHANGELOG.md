@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.1 — exit-node routing fix and in-app updates (2026-12-16)
+
+- **Exit-node route leak without Xray:** `tailscale-watchdog.sh` detected
+  `0.0.0.0/1` via `route -n get 0.0.0.1`, which falls back to the physical
+  default route (`en0`) when the `/1` route is absent. The watchdog treated
+  that fallback as an existing route and skipped installing `0.0.0.0/1`,
+  sending the lower half of IPv4 directly through Wi-Fi/Ethernet instead of the
+  exit node. `exact_half_if` now accepts the result only when `route -n get`
+  reports netmask `128.0.0.0`; otherwise it returns empty and the watchdog
+  installs `0.0.0.0/1` via the Tailscale `utun`. Both `/1` halves again go
+  through the exit node, the scoped default route for the `tailscaled` underlay
+  is unchanged, and Xray mode is unaffected.
+- **In-app updates:** **Settings → Tailbar updates** checks the official
+  `s1ttt/tailbar-macos` GitHub release and offers **Update to vX.Y.Z**. The
+  existing root helper downloads the release ZIP and `.sha256`, verifies
+  SHA-256 and `codesign --verify --deep --strict`, atomically installs
+  `Tailbar.app` plus `TailbarHelper`, `xray`, geodata, worker scripts and the
+  LaunchDaemon plist (with rollback on failure), restarts the helper and
+  relaunches the app. No Terminal, manual unzip or `sudo` prompt is needed; the
+  previous app is kept as `/Applications/Tailbar.app.backup-<timestamp>`.
+  Self-tests: 478 passing.
+
 ## 0.10.0 — built-in Xray TUN, subscriptions and server ping
 
 - **Embedded Xray-core v26.11.9 (MPL-2.0):** `build.sh` fetches the pinned

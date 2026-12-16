@@ -54,6 +54,27 @@ single `app.tailbar.helperd` LaunchDaemon, and launches Tailbar. The old
 `--with-services` flag is accepted for compatibility but is a deprecated no-op:
 the helper is embedded in the app and installed by this script.
 
+## In-app updates
+
+From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
+
+- **Check for updates** fetches the latest release metadata for
+  `s1ttt/tailbar-macos` from the GitHub Releases API and compares it with the
+  installed app version.
+- **Update to vX.Y.Z** hands the update to the existing root helper. The helper
+  downloads `Tailbar-vX.Y.Z-macos-arm64.zip` and its `.sha256`, verifies the
+  SHA-256 checksum and `codesign --verify --deep --strict`, installs the new
+  `Tailbar.app` and the embedded `TailbarHelper`, `xray`, geodata, worker
+  scripts and LaunchDaemon plist, restarts the helper and relaunches the app.
+  No Terminal, manual unzip or administrator password prompt is needed. Failed
+  installs roll back file changes, and the previous app is kept at
+  `/Applications/Tailbar.app.backup-<timestamp>`.
+- **Release notes** opens the GitHub release page.
+
+Tailscale reconnects briefly while the helper restarts; an active Xray tunnel
+restarts automatically only if **Auto-connect** is enabled. The one-line
+installer below remains available for a fresh install or recovery.
+
 ## Install the ordinary setup (manual)
 
 1. Install [Homebrew](https://brew.sh/) and Xcode Command Line Tools if needed.
@@ -68,13 +89,13 @@ the helper is embedded in the app and installed by this script.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.0-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.1-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.0-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.0-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.1-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.1-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
