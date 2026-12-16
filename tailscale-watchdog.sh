@@ -99,6 +99,8 @@ run_with_timeout() {
 }
 
 field() { /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+netstat_inet() { /usr/sbin/netstat -rn -f inet 2>/dev/null; }
+route_cmd() { /sbin/route -n "$@"; }
 route_if() { /sbin/route -n get "$1" 2>/dev/null | awk '/interface:/{print $2}'; }
 iface_has_ipv4() {
   [ -n "$1" ] || return 1
@@ -146,28 +148,31 @@ EOF
   fi
   return 1
 }
-exact_half_if() {
-  local dest out
-  case "$1" in
-    0.0.0.0/1)
-      # macOS netstat prints both 0.0.0.0/0 and 0.0.0.0/1 as `default`.
-      # route get returns the longest match: a real /1 route reports netmask
-      # 128.0.0.0, while falling back to the /0 default reports `default`.
-      out="$(/sbin/route -n get 0.0.0.1 2>/dev/null || true)"
-      printf '%s\n' "$out" | awk '
-        /^[[:space:]]*mask:/{mask=$2}
-        /^[[:space:]]*interface:/{iface=$2}
-        END {
-          if (mask == "128.0.0.0" && iface != "") print iface
-          else exit 1
-        }'
-      ;;
-    128.0.0.0/1)
-      dest=128.0/1
-      /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" '$1 == dest {print $4; exit}'
-      ;;
+# Pure parser for `netstat -rn -f inet`: print the interface of the exact
+# IPv4 /1 route, or return 1 when no such route exists. macOS prints the
+# 0.0.0.0/1 destination as `0/1` (or sometimes `0.0.0.0/1`), while the /0
+# default route is printed as `default`; never treat `default` as a /1 half.
+half_route_if_from_netstat() {
+  local half="${1:-}" d1 d2
+  case "$half" in
+    0.0.0.0/1) d1="0/1"; d2="0.0.0.0/1" ;;
+    128.0.0.0/1) d1="128.0/1"; d2="128.0.0.0/1" ;;
     *) return 1 ;;
   esac
+  awk -v d1="$d1" -v d2="$d2" '
+    ($1 == d1 || $1 == d2) && $4 != "" { print $4; found = 1; exit }
+    END { exit !found }
+  '
+}
+exact_half_if() {
+  local iface
+  case "$1" in
+    0.0.0.0/1|128.0.0.0/1) ;;
+    *) return 1 ;;
+  esac
+  iface="$(netstat_inet | half_route_if_from_netstat "$1")" || return 1
+  [ -n "$iface" ] || return 1
+  printf '%s\n' "$iface"
 }
 has_scoped_default() {
   local iface="$1"
@@ -208,7 +213,7 @@ prefix_route_if() {
     128.0.0.0/1) dest=128.0/1 ;;
     *) return 1 ;;
   esac
-  /usr/sbin/netstat -rn -f inet | awk -v dest="$dest" -v full="$1" '$1 == dest || $1 == full {print $4; exit}'
+  netstat_inet | awk -v dest="$dest" -v full="$1" '$1 == dest || $1 == full {print $4; exit}'
 }
 scoped_host_route_if() {
   local ip="$1"
@@ -485,13 +490,57 @@ delete_default_via_if() {
     || /sbin/route -n delete -net default -interface "$iface" >/dev/null 2>&1
 }
 
+route_prefix_if() {
+  case "$1" in
+    0.0.0.0/1|128.0.0.0/1) exact_half_if "$1" ;;
+    *) prefix_route_if "$1" ;;
+  esac
+}
+
+route_reconcile_action() {
+  local existing="${1:-}" desired="${2:-}"
+  if [ -n "$desired" ] && [ "$existing" = "$desired" ]; then
+    echo none
+  elif [ -n "$existing" ]; then
+    echo replace
+  else
+    echo add
+  fi
+}
+
 set_route_prefix_if() {
   local prefix="$1" iface="$2"
-  if /sbin/route -n change -net "$prefix" -interface "$iface" >/dev/null 2>&1; then
-    return 0
-  fi
-  /sbin/route -n delete -net "$prefix" >/dev/null 2>&1 || true
-  /sbin/route -n add -net "$prefix" -interface "$iface" >/dev/null 2>&1
+  local existing action
+  [ -n "$prefix" ] && [ -n "$iface" ] || return 1
+  existing="$(route_prefix_if "$prefix" || true)"
+  action="$(route_reconcile_action "$existing" "$iface")"
+  case "$action" in
+    none)
+      return 0
+      ;;
+    replace)
+      # The exact route exists on another interface. Try an in-place change
+      # and verify it actually moved the exact route; on macOS `route change`
+      # can return success without changing the intended prefix.
+      if route_cmd change -net "$prefix" -interface "$iface" >/dev/null 2>&1; then
+        if [ "$(route_prefix_if "$prefix" || true)" = "$iface" ]; then
+          return 0
+        fi
+      fi
+      route_cmd delete -net "$prefix" -interface "$existing" >/dev/null 2>&1 \
+        || route_cmd delete -net "$prefix" >/dev/null 2>&1 || true
+      ;;
+    add)
+      # Do not call `route change` when no exact route exists: for
+      # 0.0.0.0/1 macOS can match the /0 default route and report success
+      # without creating a real /1 route.
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  route_cmd add -net "$prefix" -interface "$iface" >/dev/null 2>&1 || true
+  [ "$(route_prefix_if "$prefix" || true)" = "$iface" ]
 }
 
 set_route_prefix_gateway() {
@@ -983,6 +1032,10 @@ startup_cleanup_stale_xray() {
   fi
 }
 
+# Allow shell regression tests to source the route helpers without starting
+# the watchdog loop or touching the live routing table.
+if [ "${BASH_SOURCE[0]:-}" = "$0" ]; then
+
 trap 'cleanup; exit 0' TERM INT HUP
 
 if [ "${1:-}" = "--parse-state" ]; then
@@ -1214,7 +1267,7 @@ EOF
       install_scoped_default "$default_if" "$(route_default_gw || true)"
     fi
     for half in 0.0.0.0/1 128.0.0.0/1; do
-      existing=$(exact_half_if "$half")
+      existing=$(exact_half_if "$half" || true)
       # Never replace another program's more-specific routes.
       if [ -z "$existing" ]; then
         if /sbin/route -n add -net "$half" -interface "$ts_if" >/dev/null 2>&1; then
@@ -1298,3 +1351,5 @@ EOF
     sleep 3
   fi
 done
+
+fi

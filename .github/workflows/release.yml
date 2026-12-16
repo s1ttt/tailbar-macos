@@ -42,8 +42,10 @@ jobs:
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "Release v$VERSION already exists"; exit 1; fi
       - name: Validate scripts and plists
         run: |
-          bash -n build.sh install.sh install-release.sh scripts/fetch-xray.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
+          bash -n build.sh install.sh install-release.sh scripts/fetch-xray.sh scripts/test-watchdog-routing.sh tailscaled-wrapper.sh tailscale-watchdog.sh diagnose-network.sh
           plutil -lint Resources/Info.plist launchd/*.plist
+      - name: Test watchdog routing helpers
+        run: ./scripts/test-watchdog-routing.sh
       - name: Build and test
         run: |
           ./build.sh
