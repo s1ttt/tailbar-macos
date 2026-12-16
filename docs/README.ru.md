@@ -65,6 +65,13 @@ macOS 15+.
   запускает проверенные wrapper и watchdog как дочерние процессы и управляет
   Xray через root-owned Unix-сокет. В **System Settings → General → Login
   Items & Extensions → Allow in Background** появляется один фоновый элемент.
+- **Обновление из приложения:** в **Settings → Tailbar updates** доступны
+  **Check for updates**, **Update to vX.Y.Z** и **Release notes**. Встроенный
+  root-helper скачивает официальный релиз с GitHub вместе с `.sha256`,
+  проверяет контрольную сумму и подпись `codesign --verify --deep --strict`,
+  устанавливает `Tailbar.app`, helper, Xray и worker-скрипты, перезапускает
+  helper и приложение — без терминала, ручного unzip и запроса `sudo`.
+  Предыдущая версия приложения сохраняется как резервная копия с меткой времени.
 - **Сон и пробуждение Mac** (включено по умолчанию): перед сном выполняется
   `tailscale down`; после пробуждения Tailbar ждёт Wi-Fi/Ethernet, INCY/Happ и
   (если активен) Xray TUN, затем возвращает `tailscale up` с тем же exit node.
@@ -79,7 +86,7 @@ macOS 15+.
   использует найденный HTTP CONNECT прокси на `127.0.0.1:10808`, `:10809`
   или `:10820` и возвращается к прямому режиму, когда порт пропадает.
 
-**Ограничения v0.10.0:** TUIC не поддерживается; импорт Clash YAML и
+**Ограничения v0.10.1:** TUIC не поддерживается; импорт Clash YAML и
 sing-box JSON не поддерживается (только share-URI и Xray JSON); в UI Xray
 работает в режиме TUN, системного прокси пока нет; для импортированных raw
 Xray JSON конфигов ping работает только если удаётся извлечь один proxy-outbound.
@@ -100,7 +107,8 @@ IPv4-ориентированы; pf anchor опирается на станда�
 `TailbarHelper`, `xray`, geodata и два shell-скрипта. Старые два LaunchDaemon
 удаляются автоматически. Флаг `--with-services` оставлен только для
 совместимости. Настройки, состояние Tailscale, exit node и Xray-профили с
-подписками при обновлении сохраняются.
+подписками при обновлении сохраняются. Начиная с v0.10.1 следующие обновления
+можно ставить из **Settings → Tailbar updates** одной кнопкой.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
@@ -151,9 +159,10 @@ Tailbar читает состояние и выполняет команды Tai
 Добавленные вами Xray-профили, URL подписок и их секреты хранятся локально и
 отправляются только на указанные вами адреса; URL и credentials не пишутся в
 логи. HWID генерируется локально и отправляется только при включённом **Send
-HWID**. Телеметрии проекта нет. Ремонт сети обращается к `captive.apple.com`,
-ping — только к настроенному URL (по умолчанию
-`https://www.gstatic.com/generate_204`).
+HWID**. Телеметрии проекта нет. Апдейтер обращается к GitHub Releases API и
+файлам релиза только при проверке или установке обновления. Ремонт сети
+обращается к `captive.apple.com`, ping — только к настроенному URL (по
+умолчанию `https://www.gstatic.com/generate_204`).
 
 ## Лицензия и товарные знаки
 
