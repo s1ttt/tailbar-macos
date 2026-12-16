@@ -67,11 +67,26 @@ macOS 15+.
   Items & Extensions → Allow in Background** появляется один фоновый элемент.
 - **Обновление из приложения:** в **Settings → Tailbar updates** доступны
   **Check for updates**, **Update to vX.Y.Z** и **Release notes**. Встроенный
-  root-helper скачивает официальный релиз с GitHub вместе с `.sha256`,
-  проверяет контрольную сумму и подпись `codesign --verify --deep --strict`,
-  устанавливает `Tailbar.app`, helper, Xray и worker-скрипты, перезапускает
+  root-helper скачивает официальный релиз с GitHub (ZIP до 200 МБ) вместе с
+  `.sha256` (до 1 МБ), проверяет контрольную сумму, целостность
+  `codesign --verify --deep --strict`, ожидаемые идентификаторы и plist,
+  устанавливает `Tailbar.app` и все встроенные helper-файлы, перезапускает
   helper и приложение — без терминала, ручного unzip и запроса `sudo`.
-  Предыдущая версия приложения сохраняется как резервная копия с меткой времени.
+  Установка журналируется: ошибки и прерванные фазы откатываются из бэкапов
+  (ошибки отката показываются, бэкапы остаются для ручного восстановления).
+  Предыдущее приложение сохраняется как
+  `/Applications/Tailbar.app.backup-update-<timestamp>-<shortid>`; хранятся
+  только два последних in-app бэкапа `backup-update-*`, бэкапы установщика
+  (`Tailbar.app.backup-<timestamp>`) не трогаются. После запуска/обновления
+  приложение подхватывает уже идущее обновление и повторяет Xray Auto-connect,
+  когда helper снова доступен; ручное выключение сбрасывает этот повтор. Если
+  содержимое LaunchDaemon plist изменилось, его применяет временная launchd-
+  задача; если нет — используется обычный перезапуск helper.
+  **Важно о подписи:** проверка `codesign` в апдейтере — это целостность и
+  ожидаемые идентификаторы, а не аутентификация издателя Apple. Для ad-hoc
+  релизов доверие основано на закреплённом GitHub-репозитории
+  (`s1ttt/tailbar-macos`) по HTTPS и SHA-256 из релиза; аутентификация издателя
+  требует подписи Developer ID и нотариализации.
 - **Сон и пробуждение Mac** (включено по умолчанию): перед сном выполняется
   `tailscale down`; после пробуждения Tailbar ждёт Wi-Fi/Ethernet, INCY/Happ и
   (если активен) Xray TUN, затем возвращает `tailscale up` с тем же exit node.
@@ -86,7 +101,7 @@ macOS 15+.
   использует найденный HTTP CONNECT прокси на `127.0.0.1:10808`, `:10809`
   или `:10820` и возвращается к прямому режиму, когда порт пропадает.
 
-**Ограничения v0.10.1:** TUIC не поддерживается; импорт Clash YAML и
+**Ограничения v0.10.2:** TUIC не поддерживается; импорт Clash YAML и
 sing-box JSON не поддерживается (только share-URI и Xray JSON); в UI Xray
 работает в режиме TUN, системного прокси пока нет; для импортированных raw
 Xray JSON конфигов ping работает только если удаётся извлечь один proxy-outbound.
@@ -108,7 +123,10 @@ IPv4-ориентированы; pf anchor опирается на станда�
 удаляются автоматически. Флаг `--with-services` оставлен только для
 совместимости. Настройки, состояние Tailscale, exit node и Xray-профили с
 подписками при обновлении сохраняются. Начиная с v0.10.1 следующие обновления
-можно ставить из **Settings → Tailbar updates** одной кнопкой.
+можно ставить из **Settings → Tailbar updates** одной кнопкой (v0.10.2
+усиливает апдейтер: гонка перезапуска helper и повтор Auto-connect, журнал и
+восстановление после прерывания, безопасный staging, перезагрузка plist и
+динамическая установка helper-файлов).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
@@ -133,7 +151,10 @@ curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-re
 разделе [Upgrading from 0.5](INSTALL.md#upgrading-from-05-tailnet-bridge--tailscalemenubarapp).
 
 Бинарный пакет **подписан ad-hoc и не нотариализован Apple**, если релиз не
-собран с Developer ID. Если macOS заблокирует запуск, используйте
+собран с Developer ID; ad-hoc-подпись подтверждает только целостность, а не
+издателя. Для обновлений из приложения доверие опирается на закреплённый
+GitHub-репозиторий по HTTPS и SHA-256 релиза; аутентификация издателя требует
+Developer ID и нотариализации. Если macOS заблокирует запуск, используйте
 [официальную процедуру Open Anyway](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 Единственный root-helper `app.tailbar.helperd` устанавливается обычным
 LaunchDaemon и не требует `SMAppService`/Developer ID. Подробности проверки,
