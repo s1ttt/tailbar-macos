@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.10.0 — built-in Xray TUN, subscriptions and server ping
+
+- **Embedded Xray-core v26.11.9 (MPL-2.0):** `build.sh` fetches the pinned
+  Xray archive/geodata via `scripts/fetch-xray.sh` (SHA-256 verified) and
+  embeds `xray`, `geoip.dat`, `geosite.dat` and `Xray-LICENSE` in `Tailbar.app`;
+  the single helper installs them into
+  `/Library/PrivilegedHelperTools/app.tailbar.helper/`. Supports VLESS
+  (Reality/Vision), VMess, Trojan, Shadowsocks, Hysteria2, SOCKS5 and HTTP;
+  TCP/WS/gRPC/HTTPUpgrade/XHTTP transports; `geoip:`/`geosite:` routing.
+- **Xray UI, store and subscriptions:** profiles and imported Xray JSON
+  configs, multiple subscriptions (base64, plain URI list, Xray JSON),
+  `subscription-userinfo` metadata, `Profile-Update-Interval` and
+  `Profile-Title` headers, manual and interval-based auto-refresh, import of
+  share URIs/JSON/`.json`/`.txt` files, clipboard paste, and pasted
+  subscription URLs in the import box; server list with search and sorting
+  (name, protocol, subscription, ping).
+- **HWID headers:** `Send HWID` toggle sends a stable per-install ID as
+  `X-HWID` plus `X-Device-OS`, `X-Ver-OS` and `X-Device-Model` headers when
+  fetching subscriptions, with clear HWID gate errors.
+- **Ping via Proxy GET:** temporary per-server Xray outbounds, keepalive with
+  two HTTP GETs, best time wins, default 10 concurrent servers (1–50), custom
+  test URL, 2xx-only results, no redirects, cancellation. Imported raw JSON
+  configs are not pingable.
+- **Xray TUN outer tunnel:** Tailscale runs on top of Xray TUN (or inside a
+  Tailscale exit node) with scoped tailscaled underlay routes, tailnet/MagicDNS
+  pinning, Happ/INCY conflict handling, fail-closed pf anchor
+  `com.apple/tailbar-xray-failclosed`, root-owned state/marker files, cleanup
+  on stop/quit/helper exit/crash/wake, and TUN appear/disappear resilience.
+- **Reliability:** single helper without `SMAppService`/Developer ID fallback;
+  fixed fail-closed loopback blocking, tailscaled route-mode/restart races,
+  exit-node route churn and accept-routes restore. Self-tests: 448 passing.
+- **Limitations:** no TUIC; no Clash YAML/sing-box JSON imports; no system
+  proxy mode; ad-hoc signing without notarization; `sudo` required to install
+  the helper. Xray profile data is stored locally; subscription secrets are
+  never logged.
+
 ## 0.9.0 — single embedded root helper, Happ/INCY/direct exit-node fixes
 
 - Replaced the two separate root LaunchDaemons (`app.tailbar.tailscaled-wrapper`
