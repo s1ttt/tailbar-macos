@@ -45,8 +45,8 @@ The simplest way to install or upgrade on Apple Silicon macOS 15+:
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
 ```
 
-The script downloads `Tailbar.app`, verifies its SHA-256 and code signature,
-installs it in `/Applications`, removes/migrates legacy root LaunchDaemons,
+The script downloads `Tailbar.app`, verifies its SHA-256 and code-signature
+integrity, installs it in `/Applications`, removes/migrates legacy root LaunchDaemons,
 old `/usr/local/libexec/tailbar` scripts, and any previous helper (with `sudo`),
 then copies the embedded helper, `xray` binary and geodata into
 `/Library/PrivilegedHelperTools/app.tailbar.helper/`, installs and starts the
@@ -62,18 +62,51 @@ From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
   `s1ttt/tailbar-macos` from the GitHub Releases API and compares it with the
   installed app version.
 - **Update to vX.Y.Z** hands the update to the existing root helper. The helper
-  downloads `Tailbar-vX.Y.Z-macos-arm64.zip` and its `.sha256`, verifies the
-  SHA-256 checksum and `codesign --verify --deep --strict`, installs the new
-  `Tailbar.app` and the embedded `TailbarHelper`, `xray`, geodata, worker
-  scripts and LaunchDaemon plist, restarts the helper and relaunches the app.
-  No Terminal, manual unzip or administrator password prompt is needed. Failed
-  installs roll back file changes, and the previous app is kept at
-  `/Applications/Tailbar.app.backup-<timestamp>`.
+  downloads `Tailbar-vX.Y.Z-macos-arm64.zip` (capped at 200 MB) and its
+  `.sha256` (capped at 1 MB) over HTTPS with bounded redirects, validates both
+  property lists with `plutil -lint`, verifies the SHA-256 checksum,
+  `codesign --verify --deep --strict`, expected identifiers
+  (`app.tailbar.menubar`, `app.tailbar.helper`, `app.tailbar.xray`) and
+  consistent Developer ID TeamIdentifier/Authority when present. It installs
+  the new `Tailbar.app` plus all regular files from
+  `Contents/Library/HelperTools/**` and `Contents/Resources/Helper/**`
+  (plist template to `/Library/LaunchDaemons/app.tailbar.helperd.plist`; core
+  files remain mandatory), restarts the helper and relaunches the app. No
+  Terminal, manual unzip or administrator password prompt is needed.
+- **Installer safety and rollback:** staging uses a private root-only `work-*`
+  directory; existing app/helper paths are checked with `lstat` (not symlinks),
+  backups are timestamp+random and app replacement uses atomic renames. Before
+  changing installed files the helper writes a transaction journal with
+  target version, work directory, app backup path, helper backups and phase.
+  Normal install failures roll back changes and report rollback errors; if the
+  helper crashes/restarts mid-update it rolls back interrupted phases from the
+  journal, or for `.restarting-helper` verifies the new app version and helper
+  files before finalizing `.installed` (otherwise rolls back and reports
+  failure). Rollback errors are logged in status; incomplete rollbacks retain
+  the journal/backups under `/Library/Application Support/Tailbar/update/` for
+  manual recovery. The previous app is kept at
+  `/Applications/Tailbar.app.backup-update-<timestamp>-<shortid>`; only the two
+  newest in-app `backup-update-*` bundles are retained, while installer backups
+  (`/Applications/Tailbar.app.backup-<timestamp>`) are left alone. Stale
+  `work-*` directories are cleaned on helper start/update start.
+- **Restart and plist behavior:** the old helper persists `.restarting-helper`
+  before shutdown and the new helper reports `.installed` only once it is up;
+  the app waits for that confirmation. If the LaunchDaemon plist content
+  changed, an ephemeral one-shot launchd job boots the old job out, bootstraps
+  the updated plist and removes its own job/plist; unchanged plists use the
+  normal KeepAlive helper restart. The app adopts in-progress updates on
+  launch/refresh and polls up to 30 minutes.
 - **Release notes** opens the GitHub release page.
 
 Tailscale reconnects briefly while the helper restarts; an active Xray tunnel
-restarts automatically only if **Auto-connect** is enabled. The one-line
-installer below remains available for a fresh install or recovery.
+restarts automatically when **Auto-connect** is enabled, including when the
+helper is briefly unavailable at launch (pending retry is cleared by manual
+off or disabling Auto-connect). **Code signatures are an integrity check, not
+publisher authentication for ad-hoc releases:** the pinned
+`s1ttt/tailbar-macos` GitHub repository over HTTPS and the release `.sha256`
+file are the trust anchor; Apple publisher authentication requires Developer ID
+signing and notarization. The one-line installer below remains available for a
+fresh install or recovery.
 
 ## Install the ordinary setup (manual)
 
@@ -89,13 +122,13 @@ installer below remains available for a fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.10.1-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.10.2-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.10.1-macos-arm64.zip.sha256
-   unzip Tailbar-v0.10.1-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.10.2-macos-arm64.zip.sha256
+   unzip Tailbar-v0.10.2-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -113,8 +146,12 @@ installer below remains available for a fresh install or recovery.
    Tailscale sign-in flow in your browser.
 
 This community binary is ad-hoc signed and **not notarized** unless built and
-released with a Developer ID identity. If Gatekeeper blocks it, inspect the
-downloaded file and use [Apple's documented Open Anyway procedure](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+released with a Developer ID identity. Ad-hoc signing confirms bundle integrity
+only; it does not prove who published the app. For in-app updates the trust
+anchor is the pinned GitHub repository and release SHA-256 over HTTPS; Apple
+publisher authentication requires Developer ID signing/notarization. If
+Gatekeeper blocks it, inspect the downloaded file and use
+[Apple's documented Open Anyway procedure](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 Do not grant VPN or root permissions to an unexpected app. The helper installer
 copies only Tailbar's embedded helper and workers into a root-owned directory
 and installs one LaunchDaemon (`app.tailbar.helperd`).
@@ -134,10 +171,12 @@ fetches the pinned Xray-core v26.11.9 archive with `scripts/fetch-xray.sh`
 (SHA-256 verified, cached in `.build/xray/`), embeds `xray`, `geoip.dat`,
 `geosite.dat` and the Xray license under `Contents/Library/HelperTools/` /
 `Contents/Resources/Licenses/`, and signs the helper and Xray before signing
-the app. By default it uses ad-hoc signing
-(`-`), which is sufficient for the LaunchDaemon helper. Optionally pass
+the app. By default it uses ad-hoc signing (`-`): this is an integrity check
+with no publisher authentication. Optionally pass
 `CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh`
-to sign with a real identity for distribution.
+to sign with a real identity for distribution; the updater accepts ad-hoc
+releases and, when Developer ID signatures are present, checks consistent
+TeamIdentifier/Authority across app, helper and xray (no Team ID pin).
 
 `install.sh` backs up the previous `/Applications/Tailbar.app`, installs the
 new bundle, removes any legacy LaunchDaemons/scripts, copies the embedded helper

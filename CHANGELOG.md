@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.10.2 — updater hardening, recovery and exit-node route fix (2026-12-16)
+
+- **Exit-node routing (R1, parallel fix):** the route watchdog now reliably
+  detects and creates the `0.0.0.0/1` Tailscale half-route for exit-node mode
+  without relying on a netmask check and without a `route change` that could
+  alter the `/0` default route.
+- **Helper restart / Xray auto-connect (R2):** after installing an update the
+  old helper persists the `.restarting-helper` phase before shutting down; the
+  new helper verifies the installed app version and helper files, then reports
+  `.installed` only after it is actually running. The app retries Xray
+  Auto-connect while a pending launch attempt has not succeeded (for example
+  while the helper is unavailable during restart), and clears that pending state
+  on success, configuration errors, manual toggles or disabling Auto-connect.
+- **Honest code-signature verification (R3):** the updater verifies
+  `codesign --verify --deep --strict` integrity, the expected identifiers
+  (`app.tailbar.menubar`, `app.tailbar.helper`, `app.tailbar.xray`) and, when a
+  Developer ID signature is present, consistent TeamIdentifier/Authority across
+  all three components. Ad-hoc releases still have no Apple publisher
+  authentication: trust is anchored in the pinned GitHub repository
+  (`s1ttt/tailbar-macos`) over HTTPS plus the release SHA-256 file; publisher
+  authentication requires Developer ID signing and notarization.
+- **Durable journaled rollback/recovery (R4):** before changing installed files
+  the helper writes a root-only transaction journal with target version, work
+  directory, app backup path, helper file backups and phase. On restart it rolls
+  back interrupted update phases from the journal, verifies app version and
+  helper files for `.restarting-helper` before finalizing `.installed`, logs
+  rollback errors and keeps backups for manual recovery when rollback is
+  incomplete. Normal install errors also report rollback failures instead of
+  swallowing them.
+- **Disk hygiene and download limits (R5):** stale root-owned `work-*`
+  directories under `/Library/Application Support/Tailbar/update` are cleaned on
+  helper start and before each update. In-app app backups now use
+  `/Applications/Tailbar.app.backup-update-<timestamp>-<shortid>` and only the
+  newest two in-app `backup-update-*` bundles are retained (installer/user
+  backups with other names are untouched). Downloads are capped at 200 MB for
+  the ZIP and 1 MB for release metadata/checksum files.
+- **Safe staging and TOCTOU hardening (R6):** app staging happens inside the
+  private 0700 UUID `work-*` directory instead of a predictable path in
+  `/Applications`; existing app/helper paths are checked with `lstat` (directory,
+  not symlink), backup paths are timestamp+random and checked absent, and app
+  swaps use atomic renames with EXDEV/error reporting.
+- **Loader/plist/fsync hardening (R7):** curl follows at most 5 HTTPS-only
+  redirects and enforces size limits; both Info.plist and the LaunchDaemon plist
+  template are validated with `plutil -lint` before any change; atomic file
+  copies fsync before rename and close descriptors correctly. If the
+  LaunchDaemon plist content actually changes, an ephemeral one-shot launchd job
+  reloads it via bootout/bootstrap and removes its own job/plist; unchanged
+  plists keep the normal helper restart.
+- **Update polling and state adoption (R8):** the app's polling deadline is
+  extended to 30 minutes with a 120 s helper-unreachable timeout; on launch and
+  refresh it queries helper `updateStatus` to adopt in-progress updates, shows
+  progress, resets on already-installed targets and surfaces failures. Starting
+  an update respects the shared busy state (network/command/login/repair/daemon
+  update).
+- **Dynamic helper file installation (R9):** future updates install every
+  regular file from `Contents/Library/HelperTools/**` and
+  `Contents/Resources/Helper/**` (plist template installed only to
+  `/Library/LaunchDaemons/app.tailbar.helperd.plist`) with validated safe paths,
+  no symlinks, executable/data modes 0755/0644 and required core-file checks.
+- **Self-tests:** expanded for helper bundle planning, code-signature identity
+  parsing/validation, recovery/journal classification, backup retention,
+  polling limits and helper status adoption (520 passing checks); an external
+  temporary-directory integration run also exercised the real GitHub download,
+  install, restart finalize and interrupted recovery without touching the live
+  system.
+
 ## 0.10.1 — exit-node routing fix and in-app updates (2026-12-16)
 
 - **Exit-node route leak without Xray:** `tailscale-watchdog.sh` detected

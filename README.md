@@ -80,11 +80,25 @@ Built for Apple Silicon and macOS 15 or later.
   follows the default-interface change through its own network monitor.
 - **In-app updates:** **Settings → Tailbar updates** checks the official GitHub
   release feed and offers **Check for updates**, **Update to vX.Y.Z** and
-  **Release notes**. The existing root helper downloads the release ZIP and its
-  `.sha256`, verifies the checksum and `codesign --verify --deep --strict`,
-  installs `Tailbar.app` plus the embedded helper, Xray and workers, then
-  restarts the helper and relaunches the app — no Terminal, manual unzip or
-  `sudo` prompt. The previous app bundle is kept as a timestamped backup.
+  **Release notes**. The existing root helper downloads the release ZIP (capped
+  at 200 MB) and its `.sha256` (capped at 1 MB), verifies the checksum,
+  `codesign --verify --deep --strict`, expected identifiers and property lists,
+  installs `Tailbar.app` plus the embedded helper files, then restarts the
+  helper and relaunches the app — no Terminal, manual unzip or `sudo` prompt.
+  Installs are journaled: errors and interrupted phases roll back from backups
+  (rollback failures are reported and backups retained for manual recovery).
+  The previous app is kept as
+  `/Applications/Tailbar.app.backup-update-<timestamp>-<shortid>`; only the
+  newest two in-app `backup-update-*` bundles are kept, while installer backups
+  (`Tailbar.app.backup-<timestamp>`) are untouched. The app adopts an
+  in-progress helper update after launch/refresh and retries Xray Auto-connect
+  when the helper becomes available; manual off/disable clears that retry. If
+  the LaunchDaemon plist content changes, an ephemeral launchd job reloads it;
+  otherwise the normal helper restart is used. In-app updates verify code
+  signature **integrity** and identities, not an Apple publisher identity:
+  ad-hoc community releases rely on the pinned GitHub repository over HTTPS and
+  the release SHA-256 file; publisher authentication requires Developer ID
+  signing/notarization.
 - The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
   **INCY TUN + Tailscale exit node**, **Happ TUN + exit node** and Xray TUN
   setups. The installer places this **one** embedded root helper as a single
@@ -98,7 +112,7 @@ The top-left dot checks only a listener's TCP port. It does **not** verify
 proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
 exit node.
 
-**v0.10.1 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.10.2 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -127,7 +141,9 @@ are removed automatically. There is no separate services download;
 `--with-services` is accepted as a deprecated compatibility alias. Upgrading
 preserves existing settings, Tailscale state, exit-node preferences and Xray
 profiles/subscriptions. After installing v0.10.1+, future updates can be
-installed from **Settings → Tailbar updates** with one click.
+installed from **Settings → Tailbar updates** with one click (v0.10.2 hardens
+that updater: restart race/Auto-connect retry, journaled rollback/recovery,
+safe staging, plist reload and dynamic helper resources).
 
 ### Manual DMG / ZIP install
 
@@ -149,7 +165,11 @@ app and turn **Launch at login** on again; see
 [Upgrading from 0.5](docs/INSTALL.md#upgrading-from-05-tailnet-bridge--tailscalemenubarapp).
 
 The community binary is **ad-hoc signed, not Apple-notarized** unless the
-release was built with a Developer ID identity. macOS may require the
+release was built with a Developer ID identity. An ad-hoc signature provides
+integrity only, not publisher authentication; in-app updates therefore anchor
+trust in the pinned `s1ttt/tailbar-macos` GitHub repository over HTTPS and the
+release SHA-256 file. Publisher authentication requires Developer ID signing
+and notarization. macOS may require the
 [Open Anyway flow](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 The single root helper is installed as a regular LaunchDaemon
 (`app.tailbar.helperd`) by the installer; it does not depend on
@@ -244,7 +264,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (478 passing checks in v0.10.1) without modifying routes, DNS, pf or VPN
+layers (520 passing checks in v0.10.2) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs
