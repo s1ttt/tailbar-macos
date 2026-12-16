@@ -301,6 +301,7 @@ final class XrayManager {
     private var activePingRunnerValue: XrayPingRunner?
     private var pingGenerationValue = 0
     private var localFailure = false
+    private var pendingAutoConnect = false
     private var autoUpdateInFlight = false
     private let pingRunnerFactory: () -> XrayPingRunner
 
@@ -395,25 +396,26 @@ final class XrayManager {
     // MARK: Lifecycle
 
     func handleLaunch() {
-        refreshStatus()
         let snapshot = data
-        guard snapshot.autoConnect,
-              let selectedID = snapshot.selectedProfileID,
-              snapshot.resolveConfig(id: selectedID) != nil else {
-            return
+        let canAutoConnect = snapshot.autoConnect
+            && snapshot.selectedProfileID.flatMap { snapshot.resolveConfig(id: $0) } != nil
+        if canAutoConnect {
+            stateLock.lock()
+            pendingAutoConnect = true
+            stateLock.unlock()
         }
-        let current = presentation
-        guard !current.isOn, current.state != .running, current.state != .starting else { return }
-        do {
-            try enableXray()
-        } catch {
-            // Presentation already carries the failure message.
+        refreshStatus()
+        if canAutoConnect {
+            attemptPendingAutoConnectIfNeeded()
         }
     }
 
     func enableXray() throws {
         helperLock.lock()
         defer { helperLock.unlock() }
+        stateLock.lock()
+        pendingAutoConnect = false
+        stateLock.unlock()
 
         let snapshot = data
         let current = presentation
@@ -446,6 +448,7 @@ final class XrayManager {
         defer { helperLock.unlock() }
 
         stateLock.lock()
+        pendingAutoConnect = false
         var busy = presentationValue
         busy.isBusy = true
         let busyChanged = busy != presentationValue
@@ -512,10 +515,12 @@ final class XrayManager {
         }
         helperLock.unlock()
 
+        var shouldAttemptAutoConnect = false
         switch result {
         case .success(let status):
             stateLock.lock()
             let current = presentationValue
+            shouldAttemptAutoConnect = true
             var next: XrayPresentation
             if status.state == .disabled && localFailure && !current.isBusy {
                 next = current
@@ -545,6 +550,15 @@ final class XrayManager {
             let message = xrayErrorMessage(error)
             stateLock.lock()
             var next = presentationValue
+            let wasActive = next.isOn || next.state == .running || next.state == .starting
+            var shouldRetryOnReconnect = false
+            if dataValue.autoConnect,
+               let selectedID = dataValue.selectedProfileID,
+               dataValue.resolveConfig(id: selectedID) != nil,
+               wasActive || pendingAutoConnect {
+                pendingAutoConnect = true
+                shouldRetryOnReconnect = true
+            }
             next.helperReachable = false
             next.lastError = message
             if next.state == .running || next.state == .starting {
@@ -558,6 +572,57 @@ final class XrayManager {
             if changed { presentationValue = next }
             stateLock.unlock()
             if changed { notifyUpdate() }
+            _ = shouldRetryOnReconnect
+        }
+        if shouldAttemptAutoConnect {
+            attemptPendingAutoConnectIfNeeded()
+        }
+    }
+
+    /// Retries auto-connect only while a launch/helper-loss attempt is pending.
+    /// Manual toggles, disabling Auto-connect, config errors and successful
+    /// starts clear the pending flag so a user who stopped Xray is respected.
+    private func attemptPendingAutoConnectIfNeeded() {
+        helperLock.lock()
+        defer { helperLock.unlock() }
+
+        stateLock.lock()
+        let pending = pendingAutoConnect
+        let snapshot = dataValue
+        let current = presentationValue
+        stateLock.unlock()
+        guard pending else { return }
+        guard snapshot.autoConnect,
+              let selectedID = snapshot.selectedProfileID,
+              let target = snapshot.resolveConfig(id: selectedID) else {
+            stateLock.lock()
+            pendingAutoConnect = false
+            stateLock.unlock()
+            return
+        }
+        if current.isOn || current.state == .running || current.state == .starting || current.isBusy {
+            if current.isOn || current.state == .running || current.state == .starting {
+                stateLock.lock()
+                pendingAutoConnect = false
+                stateLock.unlock()
+            }
+            return
+        }
+        do {
+            try performStartTarget(target, commitSelection: false)
+            stateLock.lock()
+            pendingAutoConnect = false
+            stateLock.unlock()
+        } catch let error as XrayHelperClientError {
+            if helperReachable(after: error) {
+                stateLock.lock()
+                pendingAutoConnect = false
+                stateLock.unlock()
+            }
+        } catch {
+            stateLock.lock()
+            pendingAutoConnect = false
+            stateLock.unlock()
         }
     }
 
@@ -584,6 +649,9 @@ final class XrayManager {
     func selectConfig(id: String?) throws {
         helperLock.lock()
         defer { helperLock.unlock() }
+        stateLock.lock()
+        pendingAutoConnect = false
+        stateLock.unlock()
 
         if id == nil {
             try commitData { $0.selectedProfileID = nil }
@@ -629,6 +697,11 @@ final class XrayManager {
 
     func setAutoConnect(_ value: Bool) throws {
         try commitData { $0.autoConnect = value }
+        if !value {
+            stateLock.lock()
+            pendingAutoConnect = false
+            stateLock.unlock()
+        }
         notifyUpdate()
     }
 
