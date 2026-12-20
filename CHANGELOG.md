@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.11.0 — native macOS UI polish, subscription-grouped Xray and LAN restore (2026-12-20)
+
+- **Native tabbed `Tailbar Settings` window:** replaced the old scattered
+  settings sheet with a proper macOS window containing `General`, `Xray`,
+  `Updates` and `About` tabs, a two-column Preferences grid, and a card-based
+  `Diagnostics` view.
+- **Main window polish:** 220pt sidebar, solid accent selection, an
+  Active/Recommended Exit Node card, grouped `Tailscale addresses` and
+  `Details` cards, unified English UI, and a cleaner `Network Tools >` /
+  `Xray >` menu bar.
+- **Redesigned `Xray` tab:** compact single-row header with inline switch,
+  collapsible subscription-grouped server sections (preserving subscription
+  separation and original order with `Default` sort, with no country
+  grouping), inline subscription refresh, a unified `Server Details` card
+  with `Connect / Use Server` and a single `Ping`, and modal sheets for
+  Import and Add Subscription.
+- **LAN route watchdog fix:** if Homebrew `tailscaled` deletes the physical
+  Wi-Fi/Ethernet connected LAN subnet route (for example `192.168.1.0/24`) on
+  `tailscale down` or Quit, the watchdog now detects the missing route and
+  restores it automatically.
+- **Xray `Send HWID` is now off by default:** new installs and existing
+  stores without a saved `sendHWID` key no longer send `X-HWID` / device
+  headers unless the toggle is enabled manually; the stable per-install
+  device ID is still generated and stored locally, and an explicit saved
+  `true`/`false` value is preserved.
+- **Tests and docs:** `650` self-test checks and `54` watchdog routing checks
+  pass in this release. Updated `README.md`, `docs/README.ru.md`,
+  `docs/INSTALL.md`, `docs/XRAY.md` and release notes. Version `0.11.0`
+  (build 18).
+
 ## 0.10.6 — fix in-app updates from user-owned Tailbar.app (2026-12-16)
 
 - **Fixed `Existing Tailbar.app at /Applications/Tailbar.app is not owned by

@@ -208,12 +208,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var refreshing = false
     var previousBackendState: String?
     var previousExitNodeID: String?
-    var proxyStatus = "Проверяем…"
+    var proxyStatus = "Checking…"
     var clientTransport = ClientTransportStatus()
     var transportDot: TransportDotView?
     var workspaceObservers: [NSObjectProtocol] = []
-    var routeStatus = "Маршрут ещё не проверен"
+    var routeStatus = "Route not checked yet"
     var dashboard: DashboardController?
+    var settingsWindow: SettingsWindowController?
     var eventProcess: Process?
     var eventPipe: Pipe?
     var eventParser = JSONObjectStream()
@@ -322,7 +323,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let prefs = status != nil ? fetchPrefs() : nil
             let profiles = status != nil ? fetchProfiles() : []
             let port = [10808, 10809, 10820].first { self.isPortOpen($0) }
-            let proxy = port.map { proxyDisplayLabel(port: $0, runningClients: clients) } ?? "не обнаружен"
+            let proxy = port.map { proxyDisplayLabel(port: $0, runningClients: clients) } ?? "Not detected"
             let route = self.readRouteStatus(status)
             DispatchQueue.main.async {
                 if self.stateRevision != revision {
@@ -559,40 +560,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         xrayItem.submenu = buildXrayMenu()
         xrayItem.isEnabled = true
         menu.addItem(xrayItem)
+
+        // Surface an active broken-network warning at the top level so it is
+        // immediately actionable; everything else lives in Network Tools.
         if !networkHealth.problems.isEmpty && !repairingNetwork {
             let warning = NSMenuItem(title: networkHealth.line, action: #selector(repairNetwork(_:)), keyEquivalent: "")
             warning.target = self
             warning.isEnabled = !busy && pendingReconnect == nil
             warning.toolTip = "Click to repair: stop Tailscale, restart Wi-Fi, reconnect"
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Network warning")
             menu.addItem(warning)
         }
-        if repairingNetwork {
-            let repairing = NSMenuItem(title: "Repairing network…", action: nil, keyEquivalent: "")
-            repairing.isEnabled = false
-            menu.addItem(repairing)
-        } else if pendingReconnect != nil {
-            let title = waitingForUplink ? "Tailscale reconnects when Wi-Fi is back" : "Reconnecting Tailscale…"
-            let waiting = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            waiting.isEnabled = false
-            menu.addItem(waiting)
-        } else {
-            let reconnect = NSMenuItem(title: "Reconnect Tailscale", action: #selector(reconnectTailscale(_:)), keyEquivalent: "")
-            reconnect.target = self
-            reconnect.isEnabled = state == "Running" && !busy
-            reconnect.toolTip = "Disconnect, wait for the network and INCY / Happ, then connect again"
-            menu.addItem(reconnect)
-            let repair = NSMenuItem(title: "Repair Network", action: #selector(repairNetwork(_:)), keyEquivalent: "")
-            repair.target = self
-            repair.isEnabled = !busy
-            repair.toolTip = "Stop Tailscale, restart Wi-Fi, wait for INCY / Happ, then restore Tailscale"
-            menu.addItem(repair)
+        let toolsItem = NSMenuItem(title: "Network Tools", action: nil, keyEquivalent: "")
+        toolsItem.submenu = buildNetworkToolsMenu(state: state, busy: busy)
+        toolsItem.isEnabled = true
+        menu.addItem(toolsItem)
+        menu.addItem(.separator())
+
+        // Update actions are only surfaced when an update is actually available.
+        if appUpdate.updateAvailable || appUpdate.updating {
+            let title = appUpdate.updating
+                ? (appUpdate.progress.isEmpty ? "Updating Tailbar…" : appUpdate.progress)
+                : "Update Tailbar to v\(appUpdate.latestVersion ?? "")…"
+            let appUpdateItem = NSMenuItem(title: title, action: #selector(installAppUpdateFromMenu(_:)), keyEquivalent: "")
+            appUpdateItem.target = self
+            appUpdateItem.isEnabled = !busy && !appUpdate.updating
+            appUpdateItem.toolTip = "Download and install the latest Tailbar release"
+            menu.addItem(appUpdateItem)
         }
-        menu.addItem(.separator())
-        let transport = NSMenuItem(title: clientTransport.menuSummary, action: nil, keyEquivalent: "")
-        transport.isEnabled = false
-        transport.toolTip = clientTransport.explanation
-        menu.addItem(transport)
-        menu.addItem(.separator())
         if let updateTitle = daemonUpdate.menuUpdateTitle {
             let updateItem = NSMenuItem(title: updateTitle, action: #selector(upgradeDaemon(_:)), keyEquivalent: "")
             updateItem.target = self
@@ -612,6 +607,49 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quit.toolTip = "Disconnect Tailscale and quit Tailbar"
         menu.addItem(quit)
         statusItem.menu = menu
+    }
+
+    func buildNetworkToolsMenu(state: String, busy: Bool) -> NSMenu {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+
+        let transport = NSMenuItem(title: clientTransport.menuSummary, action: nil, keyEquivalent: "")
+        transport.isEnabled = false
+        transport.toolTip = clientTransport.explanation
+        submenu.addItem(transport)
+        submenu.addItem(.separator())
+
+        if repairingNetwork {
+            let repairing = NSMenuItem(title: "Repairing network…", action: nil, keyEquivalent: "")
+            repairing.isEnabled = false
+            submenu.addItem(repairing)
+        } else if pendingReconnect != nil {
+            let title = waitingForUplink ? "Tailscale reconnects when Wi-Fi is back" : "Reconnecting Tailscale…"
+            let waiting = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            waiting.isEnabled = false
+            submenu.addItem(waiting)
+        } else {
+            let reconnect = NSMenuItem(title: "Reconnect Tailscale", action: #selector(reconnectTailscale(_:)), keyEquivalent: "")
+            reconnect.target = self
+            reconnect.isEnabled = state == "Running" && !busy
+            reconnect.toolTip = "Disconnect, wait for the network and INCY / Happ, then connect again"
+            submenu.addItem(reconnect)
+            let repair = NSMenuItem(title: "Repair Network", action: #selector(repairNetwork(_:)), keyEquivalent: "")
+            repair.target = self
+            repair.isEnabled = !busy
+            repair.toolTip = "Stop Tailscale, restart Wi-Fi, wait for INCY / Happ, then restore Tailscale"
+            submenu.addItem(repair)
+        }
+
+        submenu.addItem(.separator())
+        let diagnostics = NSMenuItem(title: "Diagnostics…", action: #selector(showDiagnosticsFromMenu(_:)), keyEquivalent: "")
+        diagnostics.target = self
+        submenu.addItem(diagnostics)
+        return submenu
+    }
+
+    @objc func installAppUpdateFromMenu(_ sender: NSMenuItem) {
+        installAppUpdate()
     }
 
     func buildAccountMenu() -> NSMenu {
@@ -893,7 +931,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // accept-routes=false behind. Always restore the user's prefs.
             restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore)
             if code != 0 {
-                let hint = detectedPort == nil ? "\n\nПопытка без локального прокси не удалась. Если сеть блокирует Tailscale, запустите INCY или Happ и повторите подключение." : ""
+                let hint = detectedPort == nil ? "\n\nDirect connection failed. If this network blocks Tailscale, start INCY or Happ and try again." : ""
                 DispatchQueue.main.async { self.showConnectError(output + hint) }
             }
             DispatchQueue.main.async {

@@ -6,6 +6,10 @@ network when Xray is disabled). This document covers the embedded binary,
 helper IPC, `XraySupervisor`, the PR7 network guard / routing / fail-closed
 layer and DNS behavior. The app's **Xray** section and menu-bar submenu
 provide the profile/subscription, HWID, ping and TUN on/off UI (v0.10.0).
+**Send HWID** is off by default: the per-install device ID is still generated
+and stored locally, but `X-HWID` and device metadata headers are only sent when
+the toggle is enabled manually for panels with an HWID device limit; refresh
+the subscription after changing it.
 
 ## Embedded binary and licensing
 

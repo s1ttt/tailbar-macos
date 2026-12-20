@@ -18,7 +18,8 @@ struct XrayStoreData: Codable, Equatable {
     var autoConnect: Bool
     var pingSettings: XrayPingSettings
     /// Send a stable per-install device ID as `X-HWID` (plus device metadata
-    /// headers) when fetching subscriptions. Needed by panels with HWID limits.
+    /// headers) when fetching subscriptions. Disabled by default; enable it
+    /// manually for panels with HWID limits.
     var sendHWID: Bool
     var hwid: String
 
@@ -29,7 +30,7 @@ struct XrayStoreData: Codable, Equatable {
          selectedProfileID: String? = nil,
          autoConnect: Bool = false,
          pingSettings: XrayPingSettings = .default,
-         sendHWID: Bool = true,
+         sendHWID: Bool = false,
          hwid: String = UUID().uuidString.lowercased()) {
         self.schemaVersion = schemaVersion
         self.subscriptions = subscriptions
@@ -65,7 +66,7 @@ struct XrayStoreData: Codable, Equatable {
         autoConnect = try container.decodeIfPresent(Bool.self, forKey: .autoConnect) ?? false
         let decodedPingSettings = (try? container.decodeIfPresent(XrayPingSettings.self, forKey: .pingSettings)) ?? .default
         pingSettings = decodedPingSettings.sanitized()
-        sendHWID = try container.decodeIfPresent(Bool.self, forKey: .sendHWID) ?? true
+        sendHWID = try container.decodeIfPresent(Bool.self, forKey: .sendHWID) ?? false
         hwid = try container.decodeIfPresent(String.self, forKey: .hwid) ?? ""
     }
 

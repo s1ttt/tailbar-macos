@@ -39,57 +39,67 @@ extension AppDelegate {
         NSApp.windowsMenu = windowMenu
     }
 
+    /// Creates the main window controller (with every callback wired) without
+    /// ordering its window on screen. Settings and Diagnostics can share the
+    /// same model without forcing the main window open first.
+    @discardableResult
+    func ensureDashboardController() -> DashboardController {
+        if let dashboard { return dashboard }
+        let controller = DashboardController()
+        controller.onConnect = { [weak self] in
+            guard let self = self else { return }
+            if self.currentPrefs?.LoggedOut == true || self.currentStatus?.backendState == "NeedsLogin" {
+                self.startConnectOrLogin()
+            } else { self.toggleConnection(NSMenuItem()) }
+        }
+        controller.onExit = { [weak self] target in
+            let item = NSMenuItem()
+            item.representedObject = target
+            self?.selectExitNode(item)
+        }
+        controller.onHideDock = { value in UserDefaults.standard.set(value, forKey: "hideDockWhenClosed") }
+        controller.onPing = { [weak self] ip in
+            let item = NSMenuItem(); item.representedObject = ip; self?.pingPeer(item)
+        }
+        controller.onPreference = { [weak self] key in
+            let item = NSMenuItem(); item.representedObject = key; self?.togglePref(item)
+        }
+        controller.onLaunchAtLogin = { [weak self] in self?.toggleLaunchAtLogin(NSMenuItem()) }
+        controller.onAdvertiseExitNode = { [weak self] in self?.toggleAdvertiseExitNode(NSMenuItem()) }
+        controller.onReconnectAcrossSleep = { [weak self] value in self?.reconnectAcrossSleep = value }
+        controller.onReconnect = { [weak self] in self?.reconnectTailscale(nil) }
+        controller.model.reconnectAcrossSleep = reconnectAcrossSleep
+        controller.onAutoRepair = { [weak self] value in
+            self?.autoRepairNetwork = value
+            if value { self?.checkNetworkHealth() }
+        }
+        controller.onRepairNetwork = { [weak self] in self?.repairNetwork(nil) }
+        controller.model.autoRepair = autoRepairNetwork
+        controller.onCheckDaemonUpdate = { [weak self] in self?.checkDaemonUpdate(refreshFormula: true) }
+        controller.onUpgradeDaemon = { [weak self] in self?.upgradeDaemon(nil) }
+        controller.onCheckAppUpdate = { [weak self] in self?.checkAppUpdate() }
+        controller.onInstallAppUpdate = { [weak self] in self?.installAppUpdate() }
+        controller.onOpenLoginItems = { [weak self] in self?.openLoginItemsSettings() }
+        controller.onAccount = { [weak self] in
+            self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
+        controller.onOpenSettings = { [weak self] in self?.showSettingsWindow(nil) }
+        controller.onClose = {
+            if UserDefaults.standard.bool(forKey: "hideDockWhenClosed") { NSApp.setActivationPolicy(.accessory) }
+        }
+        wireXrayCallbacks(on: controller)
+        dashboard = controller
+        return controller
+    }
+
     @objc func showDashboard(_ sender: Any?) {
         NSApp.setActivationPolicy(.regular)
-        if dashboard == nil {
-            let controller = DashboardController()
-            controller.onConnect = { [weak self] in
-                guard let self = self else { return }
-                if self.currentPrefs?.LoggedOut == true || self.currentStatus?.backendState == "NeedsLogin" {
-                    self.startConnectOrLogin()
-                } else { self.toggleConnection(NSMenuItem()) }
-            }
-            controller.onExit = { [weak self] target in
-                let item = NSMenuItem()
-                item.representedObject = target
-                self?.selectExitNode(item)
-            }
-            controller.onHideDock = { value in UserDefaults.standard.set(value, forKey: "hideDockWhenClosed") }
-            controller.onPing = { [weak self] ip in
-                let item = NSMenuItem(); item.representedObject = ip; self?.pingPeer(item)
-            }
-            controller.onPreference = { [weak self] key in
-                let item = NSMenuItem(); item.representedObject = key; self?.togglePref(item)
-            }
-            controller.onLaunchAtLogin = { [weak self] in self?.toggleLaunchAtLogin(NSMenuItem()) }
-            controller.onReconnectAcrossSleep = { [weak self] value in self?.reconnectAcrossSleep = value }
-            controller.onReconnect = { [weak self] in self?.reconnectTailscale(nil) }
-            controller.model.reconnectAcrossSleep = reconnectAcrossSleep
-            controller.onAutoRepair = { [weak self] value in
-                self?.autoRepairNetwork = value
-                if value { self?.checkNetworkHealth() }
-            }
-            controller.onRepairNetwork = { [weak self] in self?.repairNetwork(nil) }
-            controller.model.autoRepair = autoRepairNetwork
-            controller.onCheckDaemonUpdate = { [weak self] in self?.checkDaemonUpdate(refreshFormula: true) }
-            controller.onUpgradeDaemon = { [weak self] in self?.upgradeDaemon(nil) }
-            controller.onCheckAppUpdate = { [weak self] in self?.checkAppUpdate() }
-            controller.onInstallAppUpdate = { [weak self] in self?.installAppUpdate() }
-            controller.onOpenLoginItems = { [weak self] in self?.openLoginItemsSettings() }
-            controller.onAccount = { [weak self] in
-                self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-            }
-            controller.onClose = {
-                if UserDefaults.standard.bool(forKey: "hideDockWhenClosed") { NSApp.setActivationPolicy(.accessory) }
-            }
-            wireXrayCallbacks(on: controller)
-            dashboard = controller
-        }
+        let controller = ensureDashboardController()
         updateDashboard()
-        dashboard?.showWindow(nil)
-        dashboard?.window?.deminiaturize(nil)
-        dashboard?.window?.makeKeyAndOrderFront(nil)
-        dashboard?.window?.makeFirstResponder(nil)
+        controller.showWindow(nil)
+        controller.window?.deminiaturize(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.window?.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -100,8 +110,29 @@ extension AppDelegate {
     }
 
     @objc func showSettingsWindow(_ sender: Any?) {
+        NSApp.setActivationPolicy(.regular)
+        let controller = ensureDashboardController()
+        updateDashboard()
+        if settingsWindow == nil {
+            let windowController = SettingsWindowController(model: controller.model)
+            windowController.onClose = { [weak self] in
+                guard let self else { return }
+                if UserDefaults.standard.bool(forKey: "hideDockWhenClosed"),
+                   self.dashboard?.window?.isVisible != true {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+            settingsWindow = windowController
+        }
+        settingsWindow?.showWindow(nil)
+        settingsWindow?.window?.deminiaturize(nil)
+        settingsWindow?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func showDiagnosticsFromMenu(_ sender: Any?) {
         showDashboard(nil)
-        dashboard?.showSettings()
+        dashboard?.showDiagnostics()
     }
 
     @objc func showStatusMenu(_ sender: Any?) {
@@ -245,7 +276,7 @@ extension AppDelegate {
     /// Local route lookup, not a reachability test and not a public-IP request.
     func readRouteStatus(_ status: TSStatus?) -> String {
         guard status?.backendState == "Running", status?.exitNodeStatus?.ID != nil else {
-            return "Выход через exit node не активен"
+            return "Exit node not active"
         }
         func output(_ path: String, _ arguments: [String]) -> String {
             let process = Process()
@@ -263,7 +294,7 @@ extension AppDelegate {
         guard let line = route.split(separator: "\n").first(where: { $0.contains("interface:") }),
               let iface = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces),
               iface.hasPrefix("utun") else {
-            return "⚠ Exit node выбран, но проверочный IPv4-маршрут не идёт в Tailscale"
+            return "⚠ Exit node selected, but the test IPv4 route does not go through Tailscale"
         }
         let addresses = status?.selfNode?.TailscaleIPs ?? []
         let config = output("/sbin/ifconfig", [iface])
@@ -271,6 +302,6 @@ extension AppDelegate {
             let fields = line.split(whereSeparator: { $0.isWhitespace })
             return fields.count > 1 && fields[0] == "inet" && addresses.contains(String(fields[1]))
         }
-        return matches ? "IPv4-маршрут → Tailscale (\(iface)) · доступность не проверялась" : "⚠ Проверочный IPv4-маршрут идёт в другой VPN (\(iface))"
+        return matches ? "IPv4 route → Tailscale (\(iface)) · reachability not tested" : "⚠ Test IPv4 route goes through another VPN (\(iface))"
     }
 }

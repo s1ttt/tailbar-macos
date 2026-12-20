@@ -47,13 +47,13 @@ struct ClientTransportStatus {
         }
     }
     var clientLine: String {
-        guard checked else { return "Проверяем INCY / Happ…" }
-        guard !runningClients.isEmpty else { return "INCY / Happ не запущены" }
-        return runningClients.joined(separator: " + ") + (runningClients.count == 1 ? " запущен" : " запущены")
+        guard checked else { return "Checking INCY / Happ…" }
+        guard !runningClients.isEmpty else { return "INCY / Happ not running" }
+        return runningClients.joined(separator: " + ") + " running"
     }
     var modeLine: String {
-        guard checked else { return "Автоматический выбор подключения" }
-        return proxyPort.map { "Авто · локальный прокси :\($0)" } ?? "Авто · без локального прокси"
+        guard checked else { return "Choosing connection automatically" }
+        return proxyPort.map { "Auto · local proxy :\($0)" } ?? "Auto · no local proxy"
     }
     var indicator: TransportIndicator {
         guard checked else { return .none }
@@ -70,8 +70,8 @@ struct ClientTransportStatus {
     }
     var explanation: String {
         if let port = proxyPort {
-            return "TCP-порт 127.0.0.1:\(port) доступен. Wrapper предпочитает этот локальный прокси. Проверка порта не подтверждает CONNECT, авторизацию или доступность интернета."
+            return "TCP port 127.0.0.1:\(port) is reachable. The wrapper prefers this local proxy. A port check does not confirm CONNECT, authorization, or internet access."
         }
-        return "Локальный прокси не обнаружен. Подключение разрешено без него. Это не гарантирует обход других системных VPN/TUN. Если сеть блокирует Tailscale, запустите INCY или Happ."
+        return "No local proxy detected. Connecting directly is allowed. This does not guarantee bypassing other system VPNs or TUNs. If the network blocks Tailscale, start INCY or Happ and try again."
     }
 }
