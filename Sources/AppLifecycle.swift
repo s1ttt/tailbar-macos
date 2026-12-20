@@ -1,5 +1,36 @@
 import AppKit
 
+/// UserDefaults-backed app preferences with explicit defaults.
+enum TailbarPreferences {
+    static let hideDockWhenClosedKey = "hideDockWhenClosed"
+
+    /// Hide the Dock icon once all Tailbar windows are closed. Defaults to
+    /// `true`, matching official Tailscale: cold launch and closed windows
+    /// stay in `.accessory` mode so status item clicks never pull the app out
+    /// of a full-screen Space.
+    static var hideDockWhenClosed: Bool {
+        get { hideDockWhenClosed(in: .standard) }
+        set { hideDockWhenClosedSet(newValue, in: .standard) }
+    }
+
+    static func hideDockWhenClosed(in defaults: UserDefaults) -> Bool {
+        guard defaults.object(forKey: hideDockWhenClosedKey) != nil else { return true }
+        return defaults.bool(forKey: hideDockWhenClosedKey)
+    }
+
+    static func hideDockWhenClosedSet(_ value: Bool, in defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: hideDockWhenClosedKey)
+    }
+}
+
+/// Activation policy for the app. Keeping `.accessory` when `hideDockWhenClosed`
+/// is enabled (the default) guarantees the native `NSStatusItem` menu opens
+/// reliably over macOS full-screen Spaces even when Dashboard or Settings is
+/// open on another Desktop Space.
+func desiredActivationPolicy(hideDockWhenClosed: Bool) -> NSApplication.ActivationPolicy {
+    hideDockWhenClosed ? .accessory : .regular
+}
+
 extension AppDelegate {
     func buildApplicationMenu() {
         let main = NSMenu()
@@ -57,7 +88,10 @@ extension AppDelegate {
             item.representedObject = target
             self?.selectExitNode(item)
         }
-        controller.onHideDock = { value in UserDefaults.standard.set(value, forKey: "hideDockWhenClosed") }
+        controller.onHideDock = { [weak self] value in
+            TailbarPreferences.hideDockWhenClosed = value
+            self?.applyActivationPolicy()
+        }
         controller.onPing = { [weak self] ip in
             let item = NSMenuItem(); item.representedObject = ip; self?.pingPeer(item)
         }
@@ -92,21 +126,19 @@ extension AppDelegate {
         return controller
     }
 
-    /// Returns to menu-bar accessory mode once every Tailbar window is closed
-    /// and the user enabled "Hide Dock icon when all windows are closed".
-    /// Keeping the app accessory is also what lets its status item present an
-    /// NSMenu over a full-screen Space without switching Spaces.
-    func restoreAccessoryPolicyIfNoWindowsVisible(closing closingWindow: NSWindow? = nil) {
-        guard UserDefaults.standard.bool(forKey: "hideDockWhenClosed") else { return }
-        let dashboardVisible = dashboard?.window?.isVisible == true && dashboard?.window !== closingWindow
-        let settingsVisible = settingsWindow?.window?.isVisible == true && settingsWindow?.window !== closingWindow
-        if !dashboardVisible && !settingsVisible {
-            NSApp.setActivationPolicy(.accessory)
+    func applyActivationPolicy() {
+        let target = desiredActivationPolicy(hideDockWhenClosed: TailbarPreferences.hideDockWhenClosed)
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
         }
     }
 
+    func restoreAccessoryPolicyIfNoWindowsVisible(closing closingWindow: NSWindow? = nil) {
+        applyActivationPolicy()
+    }
+
     @objc func showDashboard(_ sender: Any?) {
-        NSApp.setActivationPolicy(.regular)
+        applyActivationPolicy()
         let controller = ensureDashboardController()
         updateDashboard()
         controller.showWindow(nil)
@@ -123,7 +155,7 @@ extension AppDelegate {
     }
 
     @objc func showSettingsWindow(_ sender: Any?) {
-        NSApp.setActivationPolicy(.regular)
+        applyActivationPolicy()
         let controller = ensureDashboardController()
         updateDashboard()
         if settingsWindow == nil {
@@ -145,7 +177,7 @@ extension AppDelegate {
     }
 
     @objc func showStatusMenu(_ sender: Any?) {
-        statusItem.button?.performClick(nil)
+        statusItem?.button?.performClick(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

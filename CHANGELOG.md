@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.2 — full-screen Space menu fix, toolbar spacing and compact Settings (2026-12-20)
+
+- **Keep `.accessory` activation policy while Hide Dock is enabled:** added
+  `TailbarPreferences` (`hideDockWhenClosed` defaults to `true`) and
+  `desiredActivationPolicy`. Opening Dashboard or Settings now applies the
+  preference instead of forcing `.regular`, so the single persistent native
+  `statusItem.menu` opens cleanly over full-screen Spaces even when Dashboard
+  or Settings is open on another Desktop Space. `TransportDotView` ignores hit
+  testing so it never steals status item clicks, and the dashboard window sets
+  `.fullScreenPrimary` collection behavior.
+- **Dashboard toolbar icon spacing:** added `ToolbarIconButton`, a 28 × 28 pt
+  borderless button with template SF Symbol, native hover/active background
+  feedback, tooltip, accessibility label and trailing margin for Diagnostics,
+  Settings and Account. Added shared `DashboardMetrics` used by Dashboard,
+  Xray list/details and Diagnostics cards for consistent padding, card corner
+  radius, row insets and header spacing; enlarged the Xray add button to
+  24 × 24 pt.
+- **`Tailbar Settings` layout polish:** compact 600 pt window width, snug
+  per-tab auto-resizing height from measured SwiftUI content within clamped
+  bounds (preserving the top-left corner), balanced 124 pt label columns with
+  24 pt margins and 18 pt section spacing, and inline `Reconnect` / `Repair` /
+  `Apply` / background-helper action buttons on their rows.
+- **Tests and docs:** `667` self-test checks and `54` watchdog routing checks
+  pass. Version `0.11.2` (build 20).
+
 ## 0.11.1 — fix status item menu in full-screen Spaces (2026-12-20)
 
 - **Fixed menu bar icon highlighting without opening its menu in macOS
