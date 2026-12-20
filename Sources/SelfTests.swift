@@ -28,10 +28,36 @@ func runInterfaceSelfTests() {
         check(delegate.matrixIcon(state).tiffRepresentation != nil, "status icon renders")
     }
     check(delegate.animationTimer == nil, "no animation while idle")
+    let fixture = Data(#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"DNSName":"mac.test.","UserID":1},"Peer":{"node":{"ID":"exit1","HostName":"demo-exit","TailscaleIPs":["100.64.0.2"],"Online":true,"ExitNodeOption":true,"UserID":1}},"ExitNodeStatus":{"ID":"exit1","Online":true},"User":{"1":{"LoginName":"test@example.invalid","DisplayName":"Test owner"}}}"#.utf8)
+    check((Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool) == true,
+          "LSUIElement is enabled so the status item can present menus over full-screen Spaces")
+    let menuDelegate = AppDelegate()
+    menuDelegate.configureStatusItem()
+    let persistentMenu = menuDelegate.statusMenu!
+    check(menuDelegate.statusItem.menu === persistentMenu,
+          "status item is assigned one persistent NSMenu")
+    menuDelegate.rebuildMenu(status: nil)
+    menuDelegate.rebuildMenu(status: try? JSONDecoder().decode(TSStatus.self, from: fixture))
+    check(menuDelegate.statusItem.menu === persistentMenu && menuDelegate.statusMenu === persistentMenu,
+          "menu refresh repopulates the same NSMenu without replacing statusItem.menu")
+    check(persistentMenu.items.contains { $0.title == "Open Tailbar" } &&
+          persistentMenu.delegate === menuDelegate && !persistentMenu.autoenablesItems,
+          "persistent status menu keeps delegate, manual enabling and repopulated actions")
+    menuDelegate.trackingMenu = true
+    let itemCountWhileTracking = persistentMenu.items.count
+    let firstItemWhileTracking = persistentMenu.items.first
+    menuDelegate.rebuildMenu(status: nil)
+    check(persistentMenu.items.count == itemCountWhileTracking &&
+          persistentMenu.items.first === firstItemWhileTracking,
+          "status menu is not mutated while menu tracking is active")
+    menuDelegate.trackingMenu = false
+    menuDelegate.menuNeedsUpdate(persistentMenu)
+    check(menuDelegate.statusItem.menu === persistentMenu &&
+          persistentMenu.items.contains { $0.title == "Open Tailbar" },
+          "menuNeedsUpdate repopulates in place without detaching the menu")
     check(TailbarGlyph.bridge == [3, 4, 5, 6, 8], "connected glyph is Tailbar's bridge: middle row plus bottom corners")
     check((0..<TailbarGlyph.frameCount).allSatisfy { !TailbarGlyph.connectingFrame($0).isEmpty }, "every connecting frame shows a dot")
     check(TailbarGlyph.connectingFrame(TailbarGlyph.buildOrder.count - 1) == TailbarGlyph.bridge, "connecting animation completes the bridge")
-    let fixture = Data(#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"DNSName":"mac.test.","UserID":1},"Peer":{"node":{"ID":"exit1","HostName":"demo-exit","TailscaleIPs":["100.64.0.2"],"Online":true,"ExitNodeOption":true,"UserID":1}},"ExitNodeStatus":{"ID":"exit1","Online":true},"User":{"1":{"LoginName":"test@example.invalid","DisplayName":"Test owner"}}}"#.utf8)
     let model = DashboardModel()
     model.status = try! JSONDecoder().decode(TSStatus.self, from: fixture)
     check(model.rows.count == 2 && model.rows.first?.isSelf == true, "device list includes this Mac first")

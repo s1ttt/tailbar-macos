@@ -84,12 +84,25 @@ extension AppDelegate {
             self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         }
         controller.onOpenSettings = { [weak self] in self?.showSettingsWindow(nil) }
-        controller.onClose = {
-            if UserDefaults.standard.bool(forKey: "hideDockWhenClosed") { NSApp.setActivationPolicy(.accessory) }
+        controller.onClose = { [weak self, weak controller] in
+            self?.restoreAccessoryPolicyIfNoWindowsVisible(closing: controller?.window)
         }
         wireXrayCallbacks(on: controller)
         dashboard = controller
         return controller
+    }
+
+    /// Returns to menu-bar accessory mode once every Tailbar window is closed
+    /// and the user enabled "Hide Dock icon when all windows are closed".
+    /// Keeping the app accessory is also what lets its status item present an
+    /// NSMenu over a full-screen Space without switching Spaces.
+    func restoreAccessoryPolicyIfNoWindowsVisible(closing closingWindow: NSWindow? = nil) {
+        guard UserDefaults.standard.bool(forKey: "hideDockWhenClosed") else { return }
+        let dashboardVisible = dashboard?.window?.isVisible == true && dashboard?.window !== closingWindow
+        let settingsVisible = settingsWindow?.window?.isVisible == true && settingsWindow?.window !== closingWindow
+        if !dashboardVisible && !settingsVisible {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     @objc func showDashboard(_ sender: Any?) {
@@ -115,12 +128,8 @@ extension AppDelegate {
         updateDashboard()
         if settingsWindow == nil {
             let windowController = SettingsWindowController(model: controller.model)
-            windowController.onClose = { [weak self] in
-                guard let self else { return }
-                if UserDefaults.standard.bool(forKey: "hideDockWhenClosed"),
-                   self.dashboard?.window?.isVisible != true {
-                    NSApp.setActivationPolicy(.accessory)
-                }
+            windowController.onClose = { [weak self, weak windowController] in
+                self?.restoreAccessoryPolicyIfNoWindowsVisible(closing: windowController?.window)
             }
             settingsWindow = windowController
         }

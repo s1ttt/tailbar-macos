@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.1 — fix status item menu in full-screen Spaces (2026-12-20)
+
+- **Fixed menu bar icon highlighting without opening its menu in macOS
+  full-screen Spaces:** replaced the per-refresh `statusItem.menu = NSMenu()`
+  reassignment with one persistent `statusMenu: NSMenu` populated in place via
+  `populateStatusMenu(_:status:)` and `menuNeedsUpdate(_:)`, with mutation
+  guarded while the menu is tracking. Reassigning `statusItem.menu` while the
+  full-screen menu bar was revealing/tracking cancelled the menu popup.
+- **Matched native Tailscale's activation policy:** set
+  `LSUIElement = true` in `Resources/Info.plist` and start in `.accessory`
+  mode, opting into `.regular` only when Dashboard or Settings is explicitly
+  opened. Closing the last window returns to `.accessory` when
+  `hideDockWhenClosed` is enabled; status item clicks do not activate the app
+  or switch Spaces.
+- **Tests and docs:** `656` self-test checks (including persistent status menu
+  identity, in-place repopulation and tracking guards) and `54` watchdog
+  routing checks pass. Version `0.11.1` (build 19).
+
 ## 0.11.0 — native macOS UI polish, subscription-grouped Xray and LAN restore (2026-12-20)
 
 - **Native tabbed `Tailbar Settings` window:** replaced the old scattered

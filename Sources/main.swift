@@ -201,6 +201,7 @@ func relativeLastSeen(_ iso: String?) -> String {
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
+    var statusMenu: NSMenu!
     var timer: Timer?
     var currentStatus: TSStatus?
     var currentPrefs: TSPrefs?
@@ -253,19 +254,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var xrayManager = XrayManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = matrixIcon(.dim)
-        statusItem.button?.image?.isTemplate = true
-        if let button = statusItem.button {
-            let dot = TransportDotView(frame: button.bounds)
-            dot.autoresizingMask = [.width, .height]
-            button.addSubview(dot)
-            transportDot = dot
-        }
-
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        configureStatusItem()
+        rebuildMenu(status: nil)
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         configureXrayIntegration()
@@ -295,12 +285,41 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // handled by applicationShouldHandleReopen and presents the window.
     }
 
+    /// Creates the status item once and attaches one persistent NSMenu.
+    /// Replacing `statusItem.menu` during refresh detaches the menu while macOS
+    /// is revealing/tracking the menu bar in a full-screen Space, leaving only
+    /// the highlighted button. Keep this menu and repopulate it in place.
+    func configureStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = matrixIcon(.dim)
+        statusItem.button?.image?.isTemplate = true
+        if let button = statusItem.button {
+            let dot = TransportDotView(frame: button.bounds)
+            dot.autoresizingMask = [.width, .height]
+            button.addSubview(dot)
+            transportDot = dot
+        }
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = self
+        statusMenu = menu
+        statusItem.menu = menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusMenu, !trackingMenu else { return }
+        populateStatusMenu(menu, status: currentStatus)
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
         trackingMenu = true
         refresh()
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
         trackingMenu = false
         rebuildMenu(status: currentStatus)
     }
@@ -500,9 +519,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: menu
 
     func rebuildMenu(status: TSStatus?) {
-        let menu = NSMenu()
+        guard !trackingMenu, let menu = statusMenu else { return }
+        populateStatusMenu(menu, status: status)
+    }
+
+    /// Repopulates the persistent status menu in place. Never assign a new
+    /// `statusItem.menu`: AppKit cancels menu tracking when that property is
+    /// reassigned, which drops the popup in full-screen Spaces.
+    func populateStatusMenu(_ menu: NSMenu, status: TSStatus?) {
+        guard !trackingMenu else { return }
         menu.autoenablesItems = false
-        menu.delegate = self
+        if menu.delegate == nil { menu.delegate = self }
+        menu.removeAllItems()
         let startingService = status == nil && Date().timeIntervalSince(launchDate) < 15
         let state = currentPrefs?.LoggedOut == true ? "NeedsLogin" : (status?.backendState ?? (startingService ? "StartingService" : "Unknown"))
         let busy = loginInProgress || commandInProgress
@@ -606,7 +634,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quit.target = self
         quit.toolTip = "Disconnect Tailscale and quit Tailbar"
         menu.addItem(quit)
-        statusItem.menu = menu
     }
 
     func buildNetworkToolsMenu(state: String, busy: Bool) -> NSMenu {
@@ -1212,5 +1239,8 @@ if CommandLine.arguments.contains("--self-test") {
 }
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+// Start as a menu-bar accessory (LSUIElement=true, matching native Tailscale).
+// Opening Dashboard or Settings opts into .regular; status item clicks must
+// never activate the app or switch Spaces from a full-screen Space.
+app.setActivationPolicy(.accessory)
 app.run()
