@@ -34,6 +34,10 @@ exit_dns_key="State:/Network/Service/app.tailbar.exit-dns/DNS"
 exit_dns_installed=false
 saved_uplink_gw=""
 saved_uplink_if=""
+saved_uplink_subnet=""
+prev_state=""
+prev_socket_present=false
+lan_restore_grace=0
 
 # Xray outer-tunnel coordination (PR7). The helper writes state.json; this
 # watchdog owns routes for Xray TUN + Tailscale utun and the routes-ready
@@ -104,7 +108,134 @@ route_cmd() { /sbin/route -n "$@"; }
 route_if() { /sbin/route -n get "$1" 2>/dev/null | awk '/interface:/{print $2}'; }
 iface_has_ipv4() {
   [ -n "$1" ] || return 1
-  /sbin/ifconfig "$1" 2>/dev/null | awk '$1=="inet" {found=1} END {exit !found}'
+  ifconfig "$1" 2>/dev/null | awk '$1=="inet" {found=1} END {exit !found}'
+}
+# Print the network address and prefix length of the first IPv4 address on an
+# interface, e.g. `192.168.1.50 netmask 0xffffff00` -> `192.168.1.0/24`.
+iface_ipv4_cidr() {
+  local iface="${1:-}"
+  [ -n "$iface" ] || return 1
+  ifconfig "$iface" 2>/dev/null | awk '
+    function hexval(c,   v) {
+      v = index("0123456789abcdef", tolower(c))
+      return v - 1
+    }
+    function decbits(n,   b, i) {
+      b = ""
+      for (i = 7; i >= 0; i--) b = b ((int(n / (2 ^ i)) % 2) ? "1" : "0")
+      return b
+    }
+    function netmask_bits(mask,   bits, i, c, h, m) {
+      bits = ""
+      if (mask ~ /^0[xX][0-9a-fA-F]+$/) {
+        m = tolower(substr(mask, 3))
+        if (length(m) > 8) return ""
+        while (length(m) < 8) m = "0" m
+        for (i = 1; i <= 8; i++) {
+          c = substr(m, i, 1)
+          h = hexval(c)
+          if (h < 0) return ""
+          bits = bits substr("0000000100100011010001010110011110001001101010111100110111101111", h * 4 + 1, 4)
+        }
+        return bits
+      }
+      if (mask ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+        split(mask, m, ".")
+        for (i = 1; i <= 4; i++) {
+          if (m[i] + 0 > 255) return ""
+          bits = bits decbits(m[i] + 0)
+        }
+        return bits
+      }
+      return ""
+    }
+    $1 == "inet" {
+      ip = $2
+      mask = ""
+      if ($3 == "netmask") mask = $4
+      else if ($3 == "-->" && $5 == "netmask") mask = $6
+      if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || mask == "") next
+      split(ip, o, ".")
+      for (i = 1; i <= 4; i++) {
+        if (o[i] + 0 > 255) next
+      }
+      bits = netmask_bits(mask)
+      if (length(bits) != 32) next
+      prefix = 0
+      for (i = 1; i <= 32; i++) {
+        if (substr(bits, i, 1) == "1") prefix++
+        else break
+      }
+      ipnum = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+      size = 2 ^ (32 - prefix)
+      net = int(ipnum / size) * size
+      printf "%d.%d.%d.%d/%d\n", int(net / 16777216) % 256, int(net / 65536) % 256, int(net / 256) % 256, net % 256, prefix
+      found = 1
+      exit
+    }
+    END { exit !found }
+  '
+}
+# List destination forms BSD netstat may print for a CIDR: full CIDR, canonical
+# network CIDR, shortened octet form (`192.168.1`, `10`), and shortened with
+# prefix (`172.20.10/28`, `192.168.68/22`).
+cidr_route_destinations() {
+  local cidr="${1:-}"
+  [ -n "$cidr" ] || return 1
+  awk -v cidr="$cidr" '
+    BEGIN {
+      if (cidr !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit 1
+      split(cidr, parts, "/")
+      ip = parts[1]
+      prefix = parts[2] + 0
+      if (prefix < 0 || prefix > 32) exit 1
+      split(ip, o, ".")
+      for (i = 1; i <= 4; i++) if (o[i] + 0 > 255) exit 1
+      ipnum = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+      size = 2 ^ (32 - prefix)
+      net = int(ipnum / size) * size
+      netip = sprintf("%d.%d.%d.%d", int(net / 16777216) % 256, int(net / 65536) % 256, int(net / 256) % 256, net % 256)
+      short = netip
+      sub(/(\.0)+$/, "", short)
+      print cidr
+      print netip "/" prefix
+      print short "/" prefix
+      if (prefix % 8 == 0) print short
+    }
+  '
+}
+# True when `netstat -rn -f inet` contains a connected/up subnet route for CIDR
+# on the expected interface.
+has_connected_subnet_route() {
+  local cidr="${1:-}" iface="${2:-}" dests
+  [ -n "$cidr" ] && [ -n "$iface" ] || return 1
+  dests="$(cidr_route_destinations "$cidr" | tr '\n' ' ')" || return 1
+  [ -n "$dests" ] || return 1
+  netstat_inet | awk -v dests="$dests" -v iface="$iface" '
+    BEGIN {
+      n = split(dests, a, " ")
+      for (i = 1; i <= n; i++) if (a[i] != "") ok[a[i]] = 1
+    }
+    ($1 in ok) && $4 == iface && ($3 ~ /C/ || $3 ~ /U/) { found = 1; exit }
+    END { exit !found }
+  '
+}
+# Restore the physical uplink's connected LAN subnet route if Homebrew
+# tailscaled deleted it while tearing down an exit node or advertised route.
+restore_physical_lan_route() {
+  local cidr="${1:-}" iface="${2:-}"
+  [ -n "$cidr" ] && [ -n "$iface" ] || return 0
+  iface_has_ipv4 "$iface" || return 0
+  if has_connected_subnet_route "$cidr" "$iface"; then return 0; fi
+  if route_cmd add -net "$cidr" -interface "$iface" -cloning >/dev/null 2>&1; then
+    log "restored missing local LAN route $cidr via $iface"
+    return 0
+  fi
+  if route_cmd add -net "$cidr" -interface "$iface" >/dev/null 2>&1; then
+    log "restored missing local LAN route $cidr via $iface"
+    return 0
+  fi
+  return 1
 }
 physical_default_info() {
   /usr/sbin/netstat -rn -f inet | awk '
@@ -1062,6 +1193,10 @@ while true; do
   # and let the physical link and any client VPN settle before re-adding.
   if [ $((now - last_tick)) -gt 30 ]; then
     cleanup
+    if [ "$prev_socket_present" = true ] || [ "$prev_state" = "Running" ]; then
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
+    fi
     if [ "$xray_enabled" = true ]; then
       hold_until=$((now + 5))
       log "wake detected; Xray chain reset, fail-closed retained"
@@ -1083,6 +1218,27 @@ EOF
     saved_uplink_gw="$cur_gw"
     saved_uplink_if="$cur_if"
   fi
+  if [ -n "${saved_uplink_if:-}" ] && iface_has_ipv4 "$saved_uplink_if"; then
+    cur_subnet="$(iface_ipv4_cidr "$saved_uplink_if" || true)"
+    if [ -n "$cur_subnet" ]; then
+      saved_uplink_subnet="$cur_subnet"
+    fi
+  fi
+
+  # Re-check the physical LAN route for a few ticks after a teardown to catch
+  # route deletions that happen slightly after tailscaled reports Stopped.
+  if [ "$lan_restore_grace" -gt 0 ]; then
+    restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+    lan_restore_grace=$((lan_restore_grace - 1))
+  fi
+
+  socket_present=false
+  if [ -S "$SOCKET" ]; then socket_present=true; fi
+  if [ "$prev_socket_present" = true ] && [ "$socket_present" = false ]; then
+    restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+    lan_restore_grace=3
+  fi
+  prev_socket_present="$socket_present"
 
   # Xray TUN outer mode (PR7): the watchdog owns routes for Xray TUN plus
   # Tailscale utun and leaves the legacy direct/Happ/INCY branch untouched
@@ -1090,6 +1246,10 @@ EOF
   if [ "$xray_enabled" = true ]; then
     if [ "$xray_was_active" != true ]; then
       cleanup
+      if [ "$socket_present" = true ] || [ "$prev_state" = "Running" ]; then
+        restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+        lan_restore_grace=3
+      fi
       reinstall_streak=0
       xray_unreadable_ticks=0
       xray_ts_if_cached=""
@@ -1110,6 +1270,10 @@ EOF
   if [ "$xray_was_active" = true ]; then
     cleanup_xray_routes
     restore_conflicting_client_routes
+    if [ "$socket_present" = true ] || [ "$prev_state" = "Running" ]; then
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
+    fi
     xray_was_active=false
     xray_ts_if_cached=""
     xray_ts_state_cached=""
@@ -1125,16 +1289,25 @@ EOF
   if [ -n "$owned_if" ] && ! iface_has_ipv4 "$owned_if"; then
     log "owned interface $owned_if is down; cleaning up split routes"
     cleanup
+    restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+    lan_restore_grace=3
   fi
   if [ -n "$owned_happ_if" ] && ! iface_has_ipv4 "$owned_happ_if"; then
     log "owned Happ interface $owned_happ_if is down; cleaning up Happ redirects"
     cleanup
+    restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+    lan_restore_grace=3
   fi
 
   # When tailscaled is not running (e.g. Tailbar was quit), stay completely out
   # of the way so Happ/INCY routes are never touched.
   if [ ! -S "$SOCKET" ]; then
-    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; then cleanup; fi
+    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; then
+      cleanup
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
+    fi
+    prev_state=""
     unreadable_ticks=0
     missing_default_ticks=0
     reinstall_streak=0
@@ -1154,11 +1327,22 @@ EOF
     if [ "$unreadable_ticks" -ge 2 ] && { [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; }; then
       log "tailscaled unreachable for $unreadable_ticks ticks; cleaning up split routes and exit DNS"
       cleanup
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
     fi
     sleep 1
     continue
   fi
   unreadable_ticks=0
+  state_was_running=false
+  if [ "$prev_state" = "Running" ] && [ "$state" != "Running" ]; then
+    state_was_running=true
+  fi
+  prev_state="$state"
+  if $state_was_running; then
+    restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+    lan_restore_grace=3
+  fi
 
   ts_if=""
   if [ -n "$self_ip" ]; then
@@ -1249,10 +1433,14 @@ EOF
   elif [ "$state" = Running ] && [ -n "$exit_id" ] && [ -n "$ts_if" ] && { $incy_tun || $happ_tun || $direct_uplink_ready; }; then
     if [ -n "$owned_if" ] && [ "$owned_if" != "$ts_if" ]; then
       cleanup
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
       reinstall_streak=0
     fi
     if [ -n "$owned_happ_if" ] && [ "$owned_happ_if" != "$happ_if" ]; then
       cleanup
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
       reinstall_streak=0
     fi
     if [ -n "$owned_exit_id" ] && [ "$owned_exit_id" != "$exit_id" ]; then
@@ -1335,12 +1523,26 @@ EOF
   else
     was_active=false
     if [ -n "$owned_routes" ]; then was_active=true; fi
+    had_cleanup_work=false
+    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || \
+       [ -n "$owned_scoped_default_if" ] || $exit_dns_installed || \
+       [ -n "$owned_xray_default_if" ] || [ -n "$owned_xray_redirected" ] || \
+       [ -n "$owned_xray_exit_halves" ] || [ -n "$owned_xray_host_routes" ] || \
+       [ -n "$owned_xray_scoped_default_if" ] || [ -n "$owned_xray_scoped_physical_if" ]; then
+      had_cleanup_work=true
+    fi
     cleanup
     reinstall_streak=0
     # Clearing an exit node in Homebrew tailscaled can immediately wipe en0's
     # default route (tailscale#21395). Restore it right away on teardown.
     if $was_active && ! $incy_tun && ! $happ_tun && [ -z "$(route_if default)" ]; then
       restore_physical_default || true
+    fi
+    # Homebrew tailscaled's userspace router also deletes the physical LAN
+    # subnet route when tearing down a peer-advertised route or exit node.
+    if $state_was_running || $was_active || $had_cleanup_work; then
+      restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
+      lan_restore_grace=3
     fi
   fi
 

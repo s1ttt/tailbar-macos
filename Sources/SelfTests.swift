@@ -53,10 +53,10 @@ func runInterfaceSelfTests() {
     toggle.state = .on
     check(toggle.state == .on, "switch exposes its actual checked state")
     let direct = ClientTransportStatus(checked: true)
-    check(direct.modeLine.contains("без локального прокси"), "no proxy allows automatic direct mode")
+    check(direct.modeLine.contains("no local proxy"), "no proxy allows automatic direct mode")
     check(direct.indicator == .none, "no client or proxy leaves native status icon unchanged")
     let appOnly = ClientTransportStatus(runningClients: ["INCY"], checked: true)
-    check(appOnly.clientLine.contains("запущен") && appOnly.proxyPort == nil, "running client is distinct from an available proxy")
+    check(appOnly.clientLine.contains("running") && appOnly.proxyPort == nil, "running client is distinct from an available proxy")
     check(appOnly.indicator == .clientOnly, "running client gets amber status dot")
     let proxyOnly = ClientTransportStatus(proxyPort: 10808, checked: true)
     check(proxyOnly.modeLine.contains(":10808") && proxyOnly.runningClients.isEmpty, "background listener does not imply running GUI")
@@ -181,6 +181,54 @@ func runInterfaceSelfTests() {
           "helper error state preserves the diagnostic message")
     check(helperActionTitle(.openLoginItems) == "Open Login Items & Extensions",
           "helper action button title is stable")
+    check(direct.modeLine == "Auto · no local proxy", "direct mode copy is English")
+    check(ClientTransportStatus().clientLine == "Checking INCY / Happ…", "unchecked transport copy is English")
+    check(ClientTransportStatus().modeLine == "Choosing connection automatically", "unchecked mode copy is English")
+    check(direct.explanation.contains("No local proxy"), "direct transport explanation is English")
+    check(proxyOnly.explanation.contains("TCP port 127.0.0.1:10808"), "proxy transport explanation is English")
+
+    let fixtureModel = DashboardModel()
+    fixtureModel.status = try! JSONDecoder().decode(TSStatus.self, from: fixture)
+    check(fixtureModel.activeExitDevice?.name == "demo-exit", "active exit node resolves to its device row")
+    check(fixtureModel.recommendedExitDevice == nil, "no recommendation while an exit node is active")
+
+    let addressEntries = deviceAddressEntries(dns: "mac.test.", ips: ["100.64.0.1", "fd7a::1"])
+    check(addressEntries.map { $0.caption } == ["MagicDNS", "IPv4", "IPv6"],
+          "addresses are ordered MagicDNS, IPv4, IPv6")
+    check(addressEntries.map { $0.value } == ["mac.test", "100.64.0.1", "fd7a::1"],
+          "MagicDNS trailing dot is trimmed for display and copying")
+    check(osDisplayName("ios") == "iOS" && osDisplayName("macOS") == "macOS" && osDisplayName("") == "Unknown",
+          "OS display names are human readable")
+
+    check(SettingsTab.allCases.count == 4, "settings window has four preference tabs")
+    check(SettingsTab.allCases.map(\.title) == ["General", "Xray", "Updates", "About"],
+          "settings tabs have the expected titles")
+    check(SettingsTab.allCases.map(\.symbolName) == ["slider.horizontal.3", "network", "arrow.down.circle", "info.circle"],
+          "settings tabs use native SF Symbols")
+    check(Set(SettingsTab.allCases.map(\.toolbarIdentifier)).count == 4,
+          "settings toolbar identifiers are unique")
+    check(aboutVersionLine(shortVersion: "0.10.6", build: "17") == "Version 0.10.6 (build 17)",
+          "about version line includes version and build")
+    check(aboutVersionLine(shortVersion: "0.10.6", build: "") == "Version 0.10.6",
+          "about version line omits an empty build")
+    check(aboutVersionLine(shortVersion: "", build: "") == "Version unknown",
+          "about version line handles missing bundle metadata")
+    check(tailbarRepositoryURL.absoluteString == "https://github.com/s1ttt/tailbar-macos",
+          "about repository URL points at the project GitHub repository")
+
+    check(diagnosticsTransportTone(ClientTransportStatus()) == .neutral,
+          "unchecked transport is neutral in diagnostics")
+    check(diagnosticsTransportTone(ClientTransportStatus(checked: true)) == .neutral,
+          "direct transport is neutral in diagnostics")
+    check(diagnosticsTransportTone(ClientTransportStatus(runningClients: ["INCY"], checked: true)) == .warning,
+          "running client without proxy is a warning tone in diagnostics")
+    check(diagnosticsTransportTone(ClientTransportStatus(proxyPort: 10808, checked: true)) == .ok,
+          "available local proxy is ok in diagnostics")
+    check(diagnosticsHelperTone(.enabled) == .ok && diagnosticsHelperTone(.notRunning) == .warning &&
+          diagnosticsHelperTone(.notInstalled) == .neutral && diagnosticsHelperTone(.error("x")) == .error,
+          "helper diagnostics tone maps every registration state")
+    check(diagnosticsHealthTone(warnings: []) == .ok && diagnosticsHealthTone(warnings: ["w"]) == .warning,
+          "tailscale health tone reflects reported warnings")
     runXraySelfTests()
     runXrayHelperSelfTests()
     runXrayNetworkSelfTests()

@@ -131,19 +131,18 @@ enum XrayAutoUpdatePolicy {
 // MARK: - Server row presentation, search and sort
 
 enum XraySortOrder: String, CaseIterable, Identifiable {
-    case name = "name"
-    case protocolName = "protocol"
-    case subscription = "subscription"
+    /// Keep servers exactly as they appear in each subscription (no sorting).
+    case defaultOrder = "default"
     case ping = "ping"
+    case name = "name"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .name: return "Name"
-        case .protocolName: return "Protocol"
-        case .subscription: return "Subscription"
+        case .defaultOrder: return "Default"
         case .ping: return "Ping"
+        case .name: return "Name"
         }
     }
 }
@@ -217,69 +216,56 @@ func xrayEndpointLabel(host: String, port: Int) -> String {
     return "\(host):\(port)"
 }
 
-func xrayServerRows(from data: XrayStoreData,
-                    query: String = "",
-                    sort: XraySortOrder = .name,
-                    pingResults: [String: XrayPingResult] = [:]) -> [XrayServerRow] {
-    var rows: [XrayServerRow] = []
+func xrayProfileRow(_ profile: XrayProfile,
+                    subscriptionName: String,
+                    pingResults: [String: XrayPingResult]) -> XrayServerRow {
+    XrayServerRow(
+        id: profile.id,
+        kind: .profile,
+        name: profile.displayName,
+        protocolLabel: xrayProtocolLabel(profile.protocol),
+        endpoint: xrayEndpointLabel(host: profile.host, port: profile.port),
+        securityTransport: "\(xraySecurityLabel(profile.security)) · \(xrayTransportLabel(profile.transport.type))",
+        subscriptionID: profile.subscriptionID,
+        subscriptionName: subscriptionName,
+        tags: profile.tags,
+        pingResult: pingResults[profile.id]
+    )
+}
 
-    for profile in data.allProfiles {
-        rows.append(XrayServerRow(
-            id: profile.id,
-            kind: .profile,
-            name: profile.displayName,
-            protocolLabel: xrayProtocolLabel(profile.protocol),
-            endpoint: xrayEndpointLabel(host: profile.host, port: profile.port),
-            securityTransport: "\(xraySecurityLabel(profile.security)) · \(xrayTransportLabel(profile.transport.type))",
-            subscriptionID: profile.subscriptionID,
-            subscriptionName: data.subscriptionName(for: profile.subscriptionID),
-            tags: profile.tags,
-            pingResult: pingResults[profile.id]
-        ))
-    }
+func xrayImportedConfigRow(_ config: XrayImportedConfig,
+                           subscriptionName: String,
+                           pingResults: [String: XrayPingResult]) -> XrayServerRow {
+    let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return XrayServerRow(
+        id: config.id,
+        kind: .importedConfig,
+        name: trimmedName.isEmpty ? "Imported Xray config" : trimmedName,
+        protocolLabel: "JSON",
+        endpoint: "Pass-through",
+        securityTransport: config.isFullConfig ? "Full JSON config" : "Partial JSON config",
+        subscriptionID: config.subscriptionID,
+        subscriptionName: subscriptionName,
+        tags: config.tags,
+        pingResult: pingResults[config.id]
+    )
+}
 
-    for config in data.allImportedConfigs {
-        let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        rows.append(XrayServerRow(
-            id: config.id,
-            kind: .importedConfig,
-            name: trimmedName.isEmpty ? "Imported Xray config" : trimmedName,
-            protocolLabel: "JSON",
-            endpoint: "Pass-through",
-            securityTransport: config.isFullConfig ? "Full JSON config" : "Partial JSON config",
-            subscriptionID: config.subscriptionID,
-            subscriptionName: data.subscriptionName(for: config.subscriptionID),
-            tags: config.tags,
-            pingResult: pingResults[config.id]
-        ))
-    }
+private func xrayCompareNames(_ lhs: XrayServerRow, _ rhs: XrayServerRow) -> Bool {
+    let ordered = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+    if ordered != .orderedSame { return ordered == .orderedAscending }
+    return lhs.id < rhs.id
+}
 
-    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmedQuery.isEmpty {
-        rows = rows.filter { $0.searchText.localizedCaseInsensitiveContains(trimmedQuery) }
-    }
-
-    func compareNames(_ lhs: XrayServerRow, _ rhs: XrayServerRow) -> Bool {
-        let ordered = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-        if ordered != .orderedSame { return ordered == .orderedAscending }
-        return lhs.id < rhs.id
-    }
-
+/// Applies the selected sort. `.defaultOrder` deliberately leaves the input
+/// order untouched so each subscription keeps its original server order.
+func xraySortedRows(_ rows: [XrayServerRow], sort: XraySortOrder) -> [XrayServerRow] {
+    var sorted = rows
     switch sort {
+    case .defaultOrder:
+        break
     case .name:
-        rows.sort(by: compareNames)
-    case .protocolName:
-        rows.sort { lhs, rhs in
-            let ordered = lhs.protocolLabel.localizedCaseInsensitiveCompare(rhs.protocolLabel)
-            if ordered != .orderedSame { return ordered == .orderedAscending }
-            return compareNames(lhs, rhs)
-        }
-    case .subscription:
-        rows.sort { lhs, rhs in
-            let ordered = lhs.subscriptionName.localizedCaseInsensitiveCompare(rhs.subscriptionName)
-            if ordered != .orderedSame { return ordered == .orderedAscending }
-            return compareNames(lhs, rhs)
-        }
+        sorted.sort(by: xrayCompareNames)
     case .ping:
         func rank(_ result: XrayPingResult?) -> Int {
             guard let result else { return 4 }
@@ -290,7 +276,7 @@ func xrayServerRows(from data: XrayStoreData,
             case .cancelled: return 3
             }
         }
-        rows.sort { lhs, rhs in
+        sorted.sort { lhs, rhs in
             let leftRank = rank(lhs.pingResult)
             let rightRank = rank(rhs.pingResult)
             if leftRank != rightRank { return leftRank < rightRank }
@@ -299,11 +285,93 @@ func xrayServerRows(from data: XrayStoreData,
                leftLatency != rightLatency {
                 return leftLatency < rightLatency
             }
-            return compareNames(lhs, rhs)
+            return xrayCompareNames(lhs, rhs)
         }
     }
+    return sorted
+}
 
-    return rows
+func xrayServerRows(from data: XrayStoreData,
+                    query: String = "",
+                    sort: XraySortOrder = .defaultOrder,
+                    pingResults: [String: XrayPingResult] = [:]) -> [XrayServerRow] {
+    var rows: [XrayServerRow] = []
+
+    for profile in data.allProfiles {
+        rows.append(xrayProfileRow(profile,
+                                   subscriptionName: data.subscriptionName(for: profile.subscriptionID),
+                                   pingResults: pingResults))
+    }
+    for config in data.allImportedConfigs {
+        rows.append(xrayImportedConfigRow(config,
+                                          subscriptionName: data.subscriptionName(for: config.subscriptionID),
+                                          pingResults: pingResults))
+    }
+
+    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedQuery.isEmpty {
+        rows = rows.filter { $0.searchText.localizedCaseInsensitiveContains(trimmedQuery) }
+    }
+
+    return xraySortedRows(rows, sort: sort)
+}
+
+// MARK: - Subscription-grouped server sections
+
+/// One group of servers: either a single subscription or the manual/imported
+/// bucket. Sections never group by country or flag emoji.
+struct XrayServerSection: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subscription: XraySubscription?
+    let rows: [XrayServerRow]
+
+    var isImported: Bool { subscription == nil }
+}
+
+func xrayServerSections(from data: XrayStoreData,
+                        query: String = "",
+                        sort: XraySortOrder = .defaultOrder,
+                        pingResults: [String: XrayPingResult] = [:]) -> [XrayServerSection] {
+    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    func matchingRows(profiles: [XrayProfile],
+                      configs: [XrayImportedConfig],
+                      subscriptionName: String) -> [XrayServerRow] {
+        var rows = profiles.map {
+            xrayProfileRow($0, subscriptionName: subscriptionName, pingResults: pingResults)
+        }
+        rows += configs.map {
+            xrayImportedConfigRow($0, subscriptionName: subscriptionName, pingResults: pingResults)
+        }
+        if !trimmedQuery.isEmpty {
+            rows = rows.filter { $0.searchText.localizedCaseInsensitiveContains(trimmedQuery) }
+        }
+        return xraySortedRows(rows, sort: sort)
+    }
+
+    var sections: [XrayServerSection] = []
+    for subscription in data.subscriptions {
+        let rows = matchingRows(profiles: subscription.profiles,
+                                configs: subscription.importedConfigs,
+                                subscriptionName: subscription.name)
+        guard !rows.isEmpty else { continue }
+        sections.append(XrayServerSection(id: subscription.id,
+                                          title: subscription.name,
+                                          subscription: subscription,
+                                          rows: rows))
+    }
+
+    let manualRows = matchingRows(profiles: data.profiles,
+                                  configs: data.importedConfigs,
+                                  subscriptionName: "Manual")
+    if !manualRows.isEmpty {
+        sections.append(XrayServerSection(id: "__manual__",
+                                          title: "Imported",
+                                          subscription: nil,
+                                          rows: manualRows))
+    }
+    return sections
 }
 
 // MARK: - Config import

@@ -1,6 +1,34 @@
 import AppKit
 import SwiftUI
-import ServiceManagement
+
+func deviceAddressEntries(dns: String, ips: [String]) -> [(caption: String, value: String)] {
+    var entries: [(caption: String, value: String)] = []
+    let trimmedDNS = dns.hasSuffix(".") ? String(dns.dropLast()) : dns
+    if !trimmedDNS.isEmpty {
+        entries.append(("MagicDNS", trimmedDNS))
+    }
+    for ip in ips where !ip.contains(":") {
+        entries.append(("IPv4", ip))
+    }
+    for ip in ips where ip.contains(":") {
+        entries.append(("IPv6", ip))
+    }
+    return entries
+}
+
+func osDisplayName(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "Unknown" }
+    switch trimmed.lowercased() {
+    case "ios": return "iOS"
+    case "ipados": return "iPadOS"
+    case "android": return "Android"
+    case "macos": return "macOS"
+    case "windows": return "Windows"
+    case "linux": return "Linux"
+    default: return trimmed
+    }
+}
 
 struct DeviceRow: Identifiable {
     let id: String
@@ -18,6 +46,9 @@ struct DeviceRow: Identifiable {
         if os == "macOS" { return "laptopcomputer" }
         return "desktopcomputer"
     }
+    var addressEntries: [(caption: String, value: String)] {
+        deviceAddressEntries(dns: dns, ips: ips)
+    }
 }
 
 final class DashboardModel: ObservableObject {
@@ -31,6 +62,7 @@ final class DashboardModel: ObservableObject {
     @Published var query = ""
     @Published var selected: String?
     @Published var sheet: String?
+    @Published var xraySheet: String?
     @Published var hideDock = UserDefaults.standard.bool(forKey: "hideDockWhenClosed")
     @Published var reconnectAcrossSleep = true
     @Published var autoRepair = true
@@ -42,7 +74,8 @@ final class DashboardModel: ObservableObject {
     @Published var xrayData = XrayStoreData()
     @Published var xrayPresentation = XrayPresentation()
     @Published var xraySubscriptionErrors: [String: String] = [:]
-    @Published var xraySort: XraySortOrder = .name
+    @Published var xraySort: XraySortOrder = .defaultOrder
+    @Published var xrayCollapsedSubscriptions: Set<String> = []
     @Published var xrayImportText = ""
     @Published var xrayNewSubscriptionURL = ""
     @Published var xrayNewSubscriptionName = ""
@@ -59,6 +92,7 @@ final class DashboardModel: ObservableObject {
     var onPing: ((String) -> Void)?
     var onPreference: ((String) -> Void)?
     var onLaunchAtLogin: (() -> Void)?
+    var onAdvertiseExitNode: (() -> Void)?
     var onAccount: (() -> Void)?
     var onReconnectAcrossSleep: ((Bool) -> Void)?
     var onReconnect: (() -> Void)?
@@ -129,8 +163,19 @@ final class DashboardModel: ObservableObject {
         guard let id = status?.exitNodeStatus?.ID else { return "None" }
         return rows.first { $0.id == id }?.name ?? "Selected exit node"
     }
+    var activeExitDevice: DeviceRow? {
+        guard let id = status?.exitNodeStatus?.ID else { return nil }
+        return rows.first { $0.id == id }
+    }
+    var recommendedExitDevice: DeviceRow? {
+        guard status?.exitNodeStatus?.ID == nil else { return nil }
+        return rows.first { $0.exitNode && $0.online }
+    }
     var xrayRows: [XrayServerRow] {
         xrayServerRows(from: xrayData, query: query, sort: xraySort, pingResults: xrayPingResults)
+    }
+    var xraySections: [XrayServerSection] {
+        xrayServerSections(from: xrayData, query: query, sort: xraySort, pingResults: xrayPingResults)
     }
     var xraySelectedTarget: XrayConfigTarget? { xrayData.resolveConfig(id: xrayData.selectedProfileID) }
     var xrayActiveConfigID: String? {
@@ -179,9 +224,10 @@ private struct ConnectionHeader: View {
 private struct DashboardView: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 250)
+            sidebar.frame(width: 220)
             Divider()
             if model.section == "Xray" {
                 XrayListView(model: model).frame(minWidth: 290, idealWidth: 330, maxWidth: 410)
@@ -194,257 +240,547 @@ private struct DashboardView: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: Binding(get: { model.sheet != nil }, set: { if !$0 { model.sheet = nil } })) {
-            ScrollView { sheetContent.frame(width: 480).padding(24) }.frame(minHeight: 440, idealHeight: 620)
+        .sheet(isPresented: Binding(get: { model.sheet == "Diagnostics" }, set: { if !$0 { model.sheet = nil } })) {
+            DiagnosticsView(model: model)
         }
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { model.chooseSection("Exit Nodes") } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.exitName).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Text("Exit Node").font(.system(size: 12)).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.12)))
-            }.buttonStyle(.plain).padding(.bottom, 2)
+        VStack(alignment: .leading, spacing: 8) {
+            exitNodeCard
+                .padding(.bottom, 2)
             navigation("Devices", symbol: "laptopcomputer.and.iphone")
             navigation("Exit Nodes", symbol: "rectangle.portrait.and.arrow.right")
             navigation("Xray", symbol: "network")
-            Spacer()
-            Button { model.sheet = "Diagnostics" } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    Circle().fill(!model.transport.checked ? Color.secondary : model.transport.proxyPort != nil ? Color.green : model.transport.runningClients.isEmpty ? Color.secondary : Color.orange)
-                        .frame(width: 7, height: 7).padding(.top, 4)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.transport.clientLine).font(.system(size: 11, weight: .medium))
-                        Text(model.transport.modeLine).font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-            }.buttonStyle(.plain).help(model.transport.explanation)
+            Spacer(minLength: 0)
             if !model.running {
-                Text("Showing saved devices").font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
+                Text("Showing saved devices")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
             if model.running, !model.healthWarnings.isEmpty {
-                Button { model.sheet = "Diagnostics" } label: {
-                    Label("\(model.healthWarnings.count) connectivity warning(s)", systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 11)).foregroundStyle(.orange)
-                }.buttonStyle(.plain).padding(10)
+                warningBadge
             }
-        }.padding(10).background(.ultraThinMaterial)
-            .background(colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.035))
+            statusPill
+        }
+        .padding(10)
+        .background(.ultraThinMaterial)
+        .background(colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.035))
+    }
+
+    private var exitNodeCard: some View {
+        let active = model.status?.exitNodeStatus?.ID != nil
+        return Button { model.chooseSection("Exit Nodes") } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("Exit Node")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if active {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                    }
+                }
+                Text(model.exitName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.08)))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(active ? "Active exit node: \(model.exitName)" : "Choose an exit node")
     }
 
     private func navigation(_ title: String, symbol: String) -> some View {
-        Button { model.chooseSection(title) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(Color.accentColor).frame(width: 22)
-                Text(title).font(.system(size: 16, weight: .medium))
-                Spacer()
-            }.padding(.horizontal, 12).padding(.vertical, 10)
-                .background(model.section == title ? Color.primary.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain)
+        let selected = model.section == title
+        return Button { model.chooseSection(title) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(selected ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var statusPill: some View {
+        Button { model.sheet = "Diagnostics" } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(transportDotColor)
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.transport.clientLine)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    Text(model.transport.modeLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.06)))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(model.transport.explanation)
+        .accessibilityLabel("Open diagnostics")
+    }
+
+    private var transportDotColor: Color {
+        guard model.transport.checked else { return .secondary }
+        if model.transport.proxyPort != nil { return .green }
+        if !model.transport.runningClients.isEmpty { return .orange }
+        return .secondary
+    }
+
+    private var warningBadge: some View {
+        Button { model.sheet = "Diagnostics" } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                Text("\(model.healthWarnings.count) network warning\(model.healthWarnings.count == 1 ? "" : "s")")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
     }
 
     private var deviceList: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(model.section).font(.system(size: 23, weight: .medium)).padding(.top, 24)
-            HStack(spacing: 9) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search…", text: $model.query).textFieldStyle(.plain).accessibilityLabel("Search devices")
-                if !model.query.isEmpty {
-                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
-                }
-            }.padding(10).background(colorScheme == .dark ? Color.black.opacity(0.5) : Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.section)
+                .font(.system(size: 22, weight: .semibold))
+                .padding(.top, 20)
+            searchField
+            if model.section == "Exit Nodes" {
+                exitNodePill
+                Text("Available Exit Nodes")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if model.filtered.isEmpty {
                         Text(model.query.isEmpty ? "No devices available" : "No matching devices")
-                            .foregroundStyle(.secondary).padding(.vertical, 16)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 16)
                     }
                     ForEach(model.groups, id: \.self) { group in
                         let members = model.filtered.filter { $0.group == group }
                         if !members.isEmpty {
-                            Text(group).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                                .padding(.top, 8).padding(.bottom, 5).padding(.leading, 8)
-                            ForEach(members) { device in deviceButton(device) }
+                            Text(group)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 8)
+                                .padding(.bottom, 4)
+                                .padding(.leading, 6)
+                            ForEach(members) { device in
+                                DeviceListRow(device: device, selected: model.selected == device.id) {
+                                    model.selected = device.id
+                                }
+                            }
                         }
                     }
                 }
             }
-        }.padding(.horizontal, 18).padding(.bottom, 14)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 14)
     }
 
-    private func deviceButton(_ device: DeviceRow) -> some View {
-        Button { model.selected = device.id } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle().fill(device.online ? Color.green : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
-                    Text(device.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                    if device.isSelf { Image(systemName: "desktopcomputer").foregroundStyle(.secondary) }
-                    Spacer(minLength: 0)
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("Search…", text: $model.query)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("Search devices")
+            if !model.query.isEmpty {
+                Button { model.query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
-                Text(device.ips.first ?? "No address").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 14)
-            }.padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
-                .background(model.selected == device.id ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("\(device.name), \(device.online ? "online" : "offline"), \(device.ips.first ?? "")")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.10)))
+    }
+
+    @ViewBuilder private var exitNodePill: some View {
+        if let activeID = model.status?.exitNodeStatus?.ID {
+            let name = model.activeExitDevice?.name ?? model.exitName
+            exitNodeSummaryCard(
+                eyebrow: "ACTIVE EXIT NODE",
+                name: name,
+                subtitle: "All traffic is routed through this device",
+                isActive: true,
+                actionTitle: "Stop",
+                target: activeID
+            )
+        } else if let recommended = model.recommendedExitDevice {
+            exitNodeSummaryCard(
+                eyebrow: "RECOMMENDED EXIT NODE",
+                name: recommended.name,
+                subtitle: recommended.ips.first.map { "Online · \($0)" } ?? "Online",
+                isActive: false,
+                actionTitle: "Use",
+                target: recommended.ips.first ?? recommended.id
+            )
+        }
+    }
+
+    private func exitNodeSummaryCard(eyebrow: String, name: String, subtitle: String,
+                                     isActive: Bool, actionTitle: String, target: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(eyebrow)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 9) {
+                Circle().fill(Color.green).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button(actionTitle) {
+                    model.onExit?(isActive ? "" : target)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!model.running || model.busy)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.10)))
     }
 
     @ViewBuilder private var details: some View {
         if let device = model.selectedDevice {
-            VStack(alignment: .leading, spacing: 20) {
-                Image(systemName: device.symbol).font(.system(size: 36)).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(device.name).font(.system(size: 22, weight: .semibold)).textSelection(.enabled)
-                    Label(!model.running ? "Saved status" : (device.online ? "Connected" : "Offline"),
-                          systemImage: "circle.fill").font(.system(size: 12)).foregroundStyle(device.online ? .green : .secondary)
-                    if device.isSelf { Text("This device").font(.system(size: 12)).foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    detailHeader(device)
+                    addressesCard(device)
+                    infoCard(device)
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Addresses").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    ForEach(device.ips, id: \.self) { ip in
-                        HStack {
-                            Text(ip).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                            Spacer()
-                            Button { model.copy(ip) } label: { Image(systemName: "doc.on.doc") }
-                                .buttonStyle(.borderless).help("Copy \(ip)")
-                        }
+                .padding(22)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "laptopcomputer.and.iphone")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(.tertiary)
+                Text("Select a device")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func detailHeader(_ device: DeviceRow) -> some View {
+        let activeExit = model.status?.exitNodeStatus?.ID == device.id
+        let statusText: String
+        if device.isSelf {
+            statusText = "This device"
+        } else if !model.running {
+            statusText = "Saved status"
+        } else {
+            statusText = device.online ? "Connected" : "Offline"
+        }
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Image(systemName: device.symbol)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(device.name)
+                        .font(.system(size: 20, weight: .semibold))
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(device.online ? Color.green : Color.secondary.opacity(0.45))
+                        .frame(width: 7, height: 7)
+                    Text(statusText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                if !device.isSelf, let ip = device.ips.first {
+                    DetailActionButton(title: "Ping", symbol: "waveform.path.ecg") {
+                        model.onPing?(ip)
                     }
-                    if !device.dns.isEmpty {
-                        Text(device.dns).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
+                    .disabled(!model.running || model.busy)
                 }
                 if device.exitNode {
-                    let selected = model.status?.exitNodeStatus?.ID == device.id
-                    Button(selected ? "Stop using exit node" : "Use exit node") {
-                        model.onExit?(selected ? "" : (device.ips.first ?? device.id))
-                    }.disabled(!model.running || model.busy)
+                    DetailActionButton(title: activeExit ? "Stop Exit Node" : "Use Exit Node",
+                                       symbol: activeExit ? "stop.circle" : "rectangle.portrait.and.arrow.right",
+                                       prominent: !activeExit) {
+                        model.onExit?(activeExit ? "" : (device.ips.first ?? device.id))
+                    }
+                    .disabled(!model.running || model.busy)
                 }
-                if !device.isSelf, let ip = device.ips.first {
-                    Button("Ping device") { model.onPing?(ip) }.disabled(!model.running || model.busy)
-                }
-                Spacer()
-            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else { Color.clear }
+            }
+        }
     }
 
-    @ViewBuilder private var sheetContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text(model.sheet ?? "").font(.title2.bold())
-                Spacer()
-                Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
-            }
-            if model.sheet == "Settings" {
-                Text("Tailbar updates").font(.headline)
-                Text(model.appUpdate.summaryLine).font(.callout).textSelection(.enabled)
-                HStack(spacing: 10) {
-                    Button(model.appUpdate.checkButtonTitle) {
-                        model.onCheckAppUpdate?()
-                    }.disabled(model.appUpdate.checking || model.appUpdate.updating)
-                    if model.appUpdate.updateAvailable || model.appUpdate.updating {
-                        Button(model.appUpdate.installButtonTitle) {
-                            model.onInstallAppUpdate?()
-                        }.disabled(model.busy || !model.appUpdate.canInstall)
-                    }
-                    if let url = model.appUpdate.releasePageURL {
-                        Button("Release notes") { NSWorkspace.shared.open(url) }
-                            .disabled(model.appUpdate.updating)
-                    }
-                }
-                Text("Downloads the latest official release from GitHub, verifies its SHA-256 checksum and code signature, and installs Tailbar plus its root helper through the existing helper. No Terminal or password prompt is needed; Tailscale reconnects briefly during the update.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Divider()
-                Text("Appearance").font(.headline)
-                Toggle("Hide Dock icon when all windows are closed", isOn: Binding(get: { model.hideDock }, set: {
-                    model.hideDock = $0; model.onHideDock?($0)
-                }))
-                Toggle("Launch at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { _ in model.onLaunchAtLogin?() }))
-                Divider()
-                Text("Sleep and wake").font(.headline)
-                Toggle("Disconnect before sleep, reconnect after wake", isOn: Binding(get: { model.reconnectAcrossSleep }, set: {
-                    model.reconnectAcrossSleep = $0; model.onReconnectAcrossSleep?($0)
-                }))
-                Text("For INCY / Happ set to keep the VPN on during sleep. Tailscale is stopped before sleep so its routes cannot trap the client's own connection, then started again once Wi-Fi and INCY / Happ are back. The exit node is kept.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Reconnect Tailscale now") { model.onReconnect?() }.disabled(!model.running || model.busy)
-                Toggle("Detect and repair a broken network automatically", isOn: Binding(get: { model.autoRepair }, set: {
-                    model.autoRepair = $0; model.onAutoRepair?($0)
-                }))
-                Text("Automatically repairs a missing default route, a dead tunnel route, or stale DNS when no INCY / Happ tunnel is active, and reconnects Tailscale if the exit node stops answering. Transient internet timeouts (captive.apple.com) are reported as warnings without restarting Wi-Fi. Use Repair network now for a full manual Wi-Fi reset.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Repair network now") { model.onRepairNetwork?() }.disabled(model.busy)
-                Divider()
-                Text("Background helper").font(.headline)
-                helperSection
-                Divider()
-                Text("Network preferences").font(.headline)
-                preference("Use Tailscale subnets", key: "accept-routes", value: model.prefs?.RouteAll == true)
-                preference("Use Tailscale DNS", key: "accept-dns", value: model.prefs?.CorpDNS == true)
-                preference("Allow incoming connections", key: "allow-incoming", value: model.prefs?.ShieldsUp == false)
-                preference("Allow local network access (with exit node)", key: "allow-lan", value: model.prefs?.ExitNodeAllowLANAccess == true)
-                Divider()
-                Text("Tailscale daemon (tailscaled)").font(.headline)
-                Text(model.daemonUpdate.summaryLine).font(.callout).textSelection(.enabled)
-                HStack(spacing: 10) {
-                    Button(model.daemonUpdate.checking ? "Checking…" : "Check for updates") {
-                        model.onCheckDaemonUpdate?()
-                    }.disabled(!model.daemonUpdate.brewAvailable || model.daemonUpdate.checking || model.daemonUpdate.updating)
-                    if model.daemonUpdate.outdated || model.daemonUpdate.needsDaemonRestart || model.daemonUpdate.updating {
-                        Button(model.daemonUpdate.actionButtonTitle) {
-                            model.onUpgradeDaemon?()
-                        }.disabled(model.busy || !model.daemonUpdate.canUpdate)
-                    }
-                }
-                Text("Upgrades Homebrew tailscale via brew (automatically using INCY / Happ local proxy if open) and restarts tailscaled. With the embedded Tailbar helper, the daemon restarts automatically without a password prompt.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Closing this window keeps Tailbar in the menu bar. Quitting disconnects Tailscale and stops the background daemon when the Tailbar helper is active.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private func addressesCard(_ device: DeviceRow) -> some View {
+        let entries = device.addressEntries
+        return DetailCard(title: "Tailscale addresses") {
+            if entries.isEmpty {
+                Text("No addresses reported")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             } else {
-                Text("Local proxy").font(.headline)
-                Text(model.proxy).textSelection(.enabled)
-                Text(model.transport.clientLine).textSelection(.enabled)
-                Text(model.transport.modeLine).font(.headline)
-                Text(model.transport.explanation).font(.callout).foregroundStyle(.secondary)
-                Text("Network health").font(.headline)
-                Text(model.networkHealth).textSelection(.enabled)
-                Button("Repair network now") { model.onRepairNetwork?() }.disabled(model.busy)
-                Text("IPv4 route").font(.headline)
-                Text(model.route).textSelection(.enabled)
-                Divider()
-                Text("Background helper").font(.headline)
-                helperSection
-                Divider()
-                Text("Tailscale health").font(.headline)
-                ScrollView {
-                    Text(model.healthWarnings.isEmpty ? "No reported warnings" : model.healthWarnings.joined(separator: "\n\n"))
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                }.frame(maxHeight: 160)
-                Text("A route lookup is not a connectivity or public-IP test.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                        AddressRow(caption: entry.caption, value: entry.value) {
+                            model.copy(entry.value)
+                        }
+                        if index < entries.count - 1 {
+                            Divider().padding(.vertical, 8)
+                        }
+                    }
+                }
             }
         }
     }
 
-    @ViewBuilder private var helperSection: some View {
-        Text(model.helper.title).font(.callout).textSelection(.enabled)
-        Text(model.helper.detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if let action = model.helper.action {
-            Button(helperActionTitle(action)) { model.onOpenLoginItems?() }
+    private func infoCard(_ device: DeviceRow) -> some View {
+        let activeExit = model.status?.exitNodeStatus?.ID == device.id
+        let exitCapability: String
+        if device.exitNode {
+            exitCapability = activeExit ? "Active exit node" : "Available"
+        } else {
+            exitCapability = "Not supported"
         }
-        Text("One Tailbar helper LaunchDaemon (app.tailbar.helperd) replaces the old separate tailscaled-wrapper and route-watchdog LaunchDaemons.")
-            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        return DetailCard(title: "Details") {
+            VStack(alignment: .leading, spacing: 9) {
+                DetailKeyValueRow(key: "OS", value: osDisplayName(device.os))
+                DetailKeyValueRow(key: "Status", value: model.running ? (device.online ? "Online" : "Offline") : "Saved (Tailscale stopped)")
+                DetailKeyValueRow(key: "Exit node", value: exitCapability)
+                DetailKeyValueRow(key: "Owner/Group", value: device.group)
+            }
+        }
+    }
+}
+
+private final class RowHoverState: ObservableObject {
+    @Published var hovering = false
+}
+
+private struct DeviceListRow: View {
+    let device: DeviceRow
+    let selected: Bool
+    let action: () -> Void
+    @StateObject private var hover = RowHoverState()
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                    Text(device.name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .lineLimit(1)
+                    if device.isSelf {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 11))
+                            .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text(device.ips.first ?? "No address")
+                    .font(.system(size: 12))
+                    .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+                    .padding(.leading, 13)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(rowBackground, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.hovering = $0 }
+        .accessibilityLabel("\(device.name), \(device.online ? "online" : "offline"), \(device.ips.first ?? "")")
     }
 
-    private func preference(_ title: String, key: String, value: Bool) -> some View {
-        Toggle(title, isOn: Binding(get: { value }, set: { _ in model.onPreference?(key) }))
-            .disabled(model.busy || model.prefs == nil)
+    private var dotColor: Color {
+        if selected {
+            return device.online ? Color.white : Color.white.opacity(0.45)
+        }
+        return device.online ? Color.green : Color.secondary.opacity(0.4)
+    }
+
+    private var rowBackground: Color {
+        if selected { return Color.accentColor }
+        if hover.hovering { return Color.primary.opacity(0.055) }
+        return .clear
+    }
+}
+
+private struct DetailActionButton: View {
+    let title: String
+    let symbol: String
+    var prominent = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(prominent ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07), in: Capsule())
+                .overlay(Capsule().strokeBorder(prominent ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.10)))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+private struct DetailCard<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+    }
+}
+
+private final class CopyFeedbackState: ObservableObject {
+    @Published var copied = false
+    private var resetWork: DispatchWorkItem?
+
+    func showCopied() {
+        copied = true
+        resetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.copied = false }
+        resetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+}
+
+private struct AddressRow: View {
+    let caption: String
+    let value: String
+    let onCopy: () -> Void
+    @StateObject private var feedback = CopyFeedbackState()
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 13, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Text(caption)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if feedback.copied {
+                Text("Copied")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.green)
+            }
+            Button {
+                onCopy()
+                feedback.showCopied()
+            } label: {
+                Image(systemName: feedback.copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(feedback.copied ? Color.green : Color.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("Copy \(caption)")
+        }
+    }
+}
+
+private struct DetailKeyValueRow: View {
+    let key: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(key)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 92, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12))
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -456,6 +792,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onPing: ((String) -> Void)? { didSet { model.onPing = onPing } }
     var onPreference: ((String) -> Void)? { didSet { model.onPreference = onPreference } }
     var onLaunchAtLogin: (() -> Void)? { didSet { model.onLaunchAtLogin = onLaunchAtLogin } }
+    var onAdvertiseExitNode: (() -> Void)? { didSet { model.onAdvertiseExitNode = onAdvertiseExitNode } }
     var onAccount: (() -> Void)? { didSet { model.onAccount = onAccount } }
     var onReconnectAcrossSleep: ((Bool) -> Void)? { didSet { model.onReconnectAcrossSleep = onReconnectAcrossSleep } }
     var onReconnect: (() -> Void)? { didSet { model.onReconnect = onReconnect } }
@@ -482,6 +819,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onXrayPingConfig: ((String) -> Void)? { didSet { model.onXrayPingConfig = onXrayPingConfig } }
     var onXrayCancelPing: (() -> Void)? { didSet { model.onXrayCancelPing = onXrayCancelPing } }
     var onXraySetPingSettings: ((String, Int) -> Void)? { didSet { model.onXraySetPingSettings = onXraySetPingSettings } }
+    var onOpenSettings: (() -> Void)?
     var onClose: (() -> Void)?
 
     init() {
@@ -508,7 +846,13 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     func update(status: TSStatus?, prefs: TSPrefs?, busy: Bool, proxy: String, route: String) {
         model.status = status; model.prefs = prefs; model.busy = busy; model.proxy = proxy; model.route = route
     }
-    func showSettings() { model.sheet = "Settings" }
+    func showSettings() {
+        if let onOpenSettings {
+            onOpenSettings()
+        } else if let app = NSApp.delegate as? AppDelegate {
+            app.showSettingsWindow(nil)
+        }
+    }
     func showDiagnostics() { model.sheet = "Diagnostics" }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }

@@ -145,7 +145,8 @@ func runXrayUISelfTests() {
     check(savedObject["schemaVersion"] as? Int == 1 &&
           savedObject["subscriptions"] != nil && savedObject["profiles"] != nil &&
           savedObject["importedConfigs"] != nil && savedObject["selectedProfileID"] as? String == "profile-a" &&
-          savedObject["autoConnect"] as? Bool == true,
+          savedObject["autoConnect"] as? Bool == true &&
+          savedObject["sendHWID"] as? Bool == false,
           "Store JSON contains schema version and all persisted fields")
     let leftovers = (try! FileManager.default.contentsOfDirectory(atPath: storeDirectory.path)).filter { $0.contains(".tmp-") }
     check(leftovers.isEmpty, "Atomic store write leaves no temporary files behind")
@@ -232,23 +233,90 @@ func runXrayUISelfTests() {
     check(xrayServerRows(from: storeData, query: "absent").isEmpty,
           "Search returns no rows for non-matching query")
 
-    let protocolRows = xrayServerRows(from: storeData, sort: .protocolName)
-    check(protocolRows.map(\.protocolLabel) == ["Hysteria2", "JSON", "Shadowsocks", "Trojan", "VLESS"],
-          "Server list sorts by protocol")
-    let subscriptionRows = xrayServerRows(from: storeData, sort: .subscription)
-    check(subscriptionRows.map(\.subscriptionName) == ["Alpha Sub", "Manual", "Manual", "Paid Sub", "Paid Sub"] &&
-          subscriptionRows.prefix(3).map(\.name) == ["Delta Hy2", "Custom JSON", "Zeta Manual"],
-          "Server list sorts by subscription then name")
+    check(XraySortOrder.allCases == [.defaultOrder, .ping, .name] &&
+          XraySortOrder.defaultOrder.title == "Default",
+          "Sort order exposes Default first, then Latency (Ping) and Name")
+    let defaultRows = xrayServerRows(from: storeData, sort: .defaultOrder)
+    check(defaultRows.map(\.id) == ["manual-1", "profile-a", "profile-b", "profile-delta", "import-1"],
+          "Default sort keeps original order: manual entries first, then each subscription's own order")
+    check(defaultRows.first { $0.id == "profile-a" }?.name == "Alpha Reality" &&
+          defaultRows.firstIndex { $0.id == "profile-a" }! < defaultRows.firstIndex { $0.id == "profile-b" }!,
+          "Default sort never reorders servers alphabetically inside a subscription")
+
+    // MARK: Subscription-grouped sections (no country grouping)
+
+    let defaultSections = xrayServerSections(from: storeData)
+    check(defaultSections.map(\.id) == ["sub-1", "sub-2", "__manual__"] &&
+          defaultSections.map(\.title) == ["Paid Sub", "Alpha Sub", "Imported"],
+          "Sections follow subscription store order with Imported last")
+    check(defaultSections[0].rows.map(\.id) == ["profile-a", "profile-b"] &&
+          defaultSections[1].rows.map(\.id) == ["profile-delta"] &&
+          defaultSections[2].rows.map(\.id) == ["manual-1", "import-1"],
+          "Each section keeps only its own subscription servers in their original order")
+    check(defaultSections[0].subscription?.id == "sub-1" &&
+          defaultSections[1].subscription?.id == "sub-2" &&
+          defaultSections[2].subscription == nil &&
+          defaultSections[2].isImported,
+          "Subscription sections carry their subscription and Imported carries none")
+
+    let betaSections = xrayServerSections(from: storeData, query: "beta.example")
+    check(betaSections.map(\.id) == ["sub-1"] && betaSections.first?.rows.map(\.id) == ["profile-b"],
+          "Search keeps only matching rows inside their subscription section")
+    let jsonSections = xrayServerSections(from: storeData, query: "json")
+    check(jsonSections.map(\.id) == ["__manual__"] && jsonSections.first?.rows.map(\.id) == ["import-1"],
+          "Imported JSON configs search into the Imported section")
+    check(xrayServerSections(from: storeData, query: "absent").isEmpty,
+          "Search with no matches yields no sections")
+
+    var dataWithEmptySubscription = storeData
+    dataWithEmptySubscription.subscriptions.append(XraySubscription(id: "sub-empty", name: "Empty Sub"))
+    check(xrayServerSections(from: dataWithEmptySubscription).map(\.id) == ["sub-1", "sub-2", "__manual__"],
+          "Subscriptions without configs are omitted from sections")
+
+    let pingSections = xrayServerSections(
+        from: storeData,
+        sort: .ping,
+        pingResults: [
+            "profile-a": XrayPingResult.success(profileID: "profile-a", latencyMs: 120),
+            "profile-b": XrayPingResult.success(profileID: "profile-b", latencyMs: 25)
+        ]
+    )
+    check(pingSections.first?.rows.map(\.id) == ["profile-b", "profile-a"],
+          "Latency sort reorders rows inside a section only")
+
+    let sweden = XrayProfile(id: "flag-se", name: "🇸🇪 Stockholm",
+                             protocol: .vless, host: "se.example", port: 443,
+                             subscriptionID: "sub-flags")
+    let usa = XrayProfile(id: "flag-us", name: "🇺🇸 New York",
+                          protocol: .vless, host: "us.example", port: 443,
+                          subscriptionID: "sub-flags")
+    let flagData = XrayStoreData(subscriptions: [
+        XraySubscription(id: "sub-flags", name: "Mixed Region Sub", profiles: [sweden, usa])
+    ])
+    let flagSections = xrayServerSections(from: flagData)
+    check(flagSections.count == 1 && flagSections[0].title == "Mixed Region Sub" &&
+          flagSections[0].rows.map(\.id) == ["flag-se", "flag-us"],
+          "Flag emoji in server names never splits a subscription into country groups")
 
     let dashboardModel = DashboardModel()
     dashboardModel.xrayData = storeData
     dashboardModel.xrayPresentation = XrayPresentation(state: .running, isOn: true, configId: "profile-a", helperReachable: true)
+    check(dashboardModel.xraySort == .defaultOrder && dashboardModel.xrayCollapsedSubscriptions.isEmpty,
+          "Dashboard Xray defaults to original order with every section expanded")
+    dashboardModel.xrayCollapsedSubscriptions.insert("sub-1")
+    check(dashboardModel.xrayCollapsedSubscriptions == ["sub-1"],
+          "Collapsed subscriptions are tracked on the dashboard model")
+    dashboardModel.xrayCollapsedSubscriptions.remove("sub-1")
     check(dashboardModel.xrayRows.count == 5 && dashboardModel.xrayActiveConfigID == "profile-a" &&
           dashboardModel.xraySelectedTarget?.id == "profile-a",
           "Dashboard model derives Xray rows, active config and selected target")
+    check(dashboardModel.xraySections.map(\.id) == ["sub-1", "sub-2", "__manual__"],
+          "Dashboard model derives subscription-grouped Xray sections")
     dashboardModel.section = "Xray"
     dashboardModel.query = "trojan"
-    check(dashboardModel.xrayRows.map(\.id) == ["profile-b"], "Dashboard Xray list uses shared search query")
+    check(dashboardModel.xrayRows.map(\.id) == ["profile-b"] &&
+          dashboardModel.xraySections.map(\.id) == ["sub-1"],
+          "Dashboard Xray list and sections use shared search query")
     dashboardModel.chooseSection("Xray")
     check(dashboardModel.query.isEmpty && dashboardModel.section == "Xray",
           "Choosing Xray section clears search query")
@@ -741,21 +809,35 @@ func runXrayUISelfTests() {
 
     // MARK: Subscription URL detection and HWID request settings
 
-    check(minimalDecoded.sendHWID && minimalDecoded.hwid.isEmpty,
-          "Legacy store defaults to sending HWID with an empty ID to be generated")
+    check(!minimalDecoded.sendHWID && minimalDecoded.hwid.isEmpty,
+          "Legacy store without sendHWID defaults to disabled with an empty ID to be generated")
     let defaultStoreData = XrayStoreData()
-    check(defaultStoreData.sendHWID && defaultStoreData.hwid.count >= 32,
-          "New store generates a stable per-install HWID and enables sending by default")
+    check(!defaultStoreData.sendHWID && defaultStoreData.hwid.count >= 32,
+          "New store generates a stable per-install HWID and disables sending by default")
+    let hwidTrueDecoded = try! JSONDecoder().decode(XrayStoreData.self,
+        from: Data("{\"schemaVersion\":1,\"sendHWID\":true,\"hwid\":\"device-123456\"}".utf8))
+    let hwidFalseDecoded = try! JSONDecoder().decode(XrayStoreData.self,
+        from: Data("{\"schemaVersion\":1,\"sendHWID\":false,\"hwid\":\"device-123456\"}".utf8))
+    check(hwidTrueDecoded.sendHWID && hwidTrueDecoded.hwid == "device-123456" &&
+          !hwidFalseDecoded.sendHWID && hwidFalseDecoded.hwid == "device-123456",
+          "Stored explicit sendHWID true/false values are preserved")
     let legacyURL = tempStoreURL("legacy-hwid")
     try! FileManager.default.createDirectory(at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try! Data("{\"schemaVersion\":1}".utf8).write(to: legacyURL)
     let legacyManager = XrayManager(store: XrayStore(fileURL: legacyURL), client: missingClient)
-    check(!legacyManager.data.hwid.isEmpty && legacyManager.data.sendHWID &&
-          (try! legacyManager.store.load()).hwid == legacyManager.data.hwid,
-          "Manager generates and persists HWID for legacy stores")
+    let legacySaved = try! legacyManager.store.load()
+    check(!legacyManager.data.hwid.isEmpty && !legacyManager.data.sendHWID &&
+          legacySaved.hwid == legacyManager.data.hwid && !legacySaved.sendHWID,
+          "Manager generates and persists HWID for legacy stores with sending disabled")
+    check(XraySubscriptionClient.deviceHeaders(hwid: legacyManager.data.hwid,
+                                               sendHWID: legacyManager.data.sendHWID).isEmpty,
+          "Legacy store sends no HWID headers by default")
+    try! legacyManager.setSendHWID(true)
+    check(legacyManager.data.sendHWID && (try! legacyManager.store.load()).sendHWID,
+          "Manager persists enabling HWID sending")
     try! legacyManager.setSendHWID(false)
     check(!legacyManager.data.sendHWID && !(try! legacyManager.store.load()).sendHWID,
-          "Manager persists HWID sending toggle")
+          "Manager persists disabling HWID sending")
     let hwidHeaders = XraySubscriptionClient.deviceHeaders(hwid: "  device-123456  ", sendHWID: true)
     check(hwidHeaders["X-HWID"] == "device-123456" &&
           hwidHeaders["X-Device-OS"] == "macOS" &&
