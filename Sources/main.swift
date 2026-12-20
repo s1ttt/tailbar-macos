@@ -286,9 +286,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Creates the status item once and attaches one persistent NSMenu.
-    /// Replacing `statusItem.menu` during refresh detaches the menu while macOS
-    /// is revealing/tracking the menu bar in a full-screen Space, leaving only
-    /// the highlighted button. Keep this menu and repopulate it in place.
+    /// Keeping the app in `.accessory` mode (matching `LSUIElement = true`) and
+    /// never reassigning `statusItem.menu` lets AppKit anchor and present the
+    /// native status menu cleanly over full-screen Spaces without clipping.
     func configureStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = matrixIcon(.dim)
@@ -523,9 +523,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         populateStatusMenu(menu, status: status)
     }
 
-    /// Repopulates the persistent status menu in place. Never assign a new
+    /// Repopulates the persistent status menu in place. Never assign
     /// `statusItem.menu`: AppKit cancels menu tracking when that property is
-    /// reassigned, which drops the popup in full-screen Spaces.
+    /// reassigned, and auto-presented menus are suppressed in full-screen
+    /// Spaces for `.regular` apps with windows on another Space.
     func populateStatusMenu(_ menu: NSMenu, status: TSStatus?) {
         guard !trackingMenu else { return }
         menu.autoenablesItems = false
@@ -1239,8 +1240,9 @@ if CommandLine.arguments.contains("--self-test") {
 }
 let delegate = AppDelegate()
 app.delegate = delegate
-// Start as a menu-bar accessory (LSUIElement=true, matching native Tailscale).
-// Opening Dashboard or Settings opts into .regular; status item clicks must
-// never activate the app or switch Spaces from a full-screen Space.
-app.setActivationPolicy(.accessory)
+// Start as a menu-bar accessory by default (LSUIElement=true, matching native
+// Tailscale); opening Dashboard or Settings opts into .regular only while
+// windows are open. Status item clicks are handled explicitly via popUp so
+// they never activate the app or switch Spaces from a full-screen Space.
+app.setActivationPolicy(TailbarPreferences.hideDockWhenClosed ? .accessory : .regular)
 app.run()

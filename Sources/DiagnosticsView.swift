@@ -59,7 +59,8 @@ struct DiagnosticsView: View {
                     helperCard
                     tailscaleHealthCard
                 }
-                .padding(20)
+                .padding(DashboardMetrics.detailsPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(width: 560, height: 600)
@@ -207,9 +208,9 @@ private struct DiagnosticCard<Content: View>: View {
                 .foregroundStyle(.secondary)
             content
         }
-        .padding(14)
+        .padding(DashboardMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DashboardMetrics.cardCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: DashboardMetrics.cardCornerRadius).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
     }
 }

@@ -35,14 +35,22 @@ func runInterfaceSelfTests() {
     menuDelegate.configureStatusItem()
     let persistentMenu = menuDelegate.statusMenu!
     check(menuDelegate.statusItem.menu === persistentMenu,
-          "status item is assigned one persistent NSMenu")
+          "status item attaches one persistent native NSMenu")
+    let transportDot = TransportDotView(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+    check(transportDot.hitTest(NSPoint(x: 9, y: 9)) == nil,
+          "transport dot never steals status item clicks")
     menuDelegate.rebuildMenu(status: nil)
     menuDelegate.rebuildMenu(status: try? JSONDecoder().decode(TSStatus.self, from: fixture))
     check(menuDelegate.statusItem.menu === persistentMenu && menuDelegate.statusMenu === persistentMenu,
-          "menu refresh repopulates the same NSMenu without replacing statusItem.menu")
+          "menu refresh repopulates the same NSMenu in place without reassigning statusItem.menu")
     check(persistentMenu.items.contains { $0.title == "Open Tailbar" } &&
           persistentMenu.delegate === menuDelegate && !persistentMenu.autoenablesItems,
           "persistent status menu keeps delegate, manual enabling and repopulated actions")
+    let openItem = persistentMenu.items.first { $0.title == "Open Tailbar" }
+    let settingsItem = persistentMenu.items.first { $0.title == "Settings…" }
+    check(openItem?.target === menuDelegate && openItem?.action == #selector(AppDelegate.showDashboard(_:)) &&
+          settingsItem?.target === menuDelegate && settingsItem?.action == #selector(AppDelegate.showSettingsWindow(_:)),
+          "status menu items keep explicit target/action wiring")
     menuDelegate.trackingMenu = true
     let itemCountWhileTracking = persistentMenu.items.count
     let firstItemWhileTracking = persistentMenu.items.first
@@ -54,7 +62,50 @@ func runInterfaceSelfTests() {
     menuDelegate.menuNeedsUpdate(persistentMenu)
     check(menuDelegate.statusItem.menu === persistentMenu &&
           persistentMenu.items.contains { $0.title == "Open Tailbar" },
-          "menuNeedsUpdate repopulates in place without detaching the menu")
+          "menuNeedsUpdate repopulates the attached status menu in place")
+
+    let hideDockDefaultsSuite = "app.tailbar.tests.hideDock.\(UUID().uuidString)"
+    let hideDockDefaults = UserDefaults(suiteName: hideDockDefaultsSuite)!
+    defer { hideDockDefaults.removePersistentDomain(forName: hideDockDefaultsSuite) }
+    check(TailbarPreferences.hideDockWhenClosed(in: hideDockDefaults),
+          "hideDockWhenClosed defaults to true so the app stays accessory")
+    TailbarPreferences.hideDockWhenClosedSet(false, in: hideDockDefaults)
+    check(!TailbarPreferences.hideDockWhenClosed(in: hideDockDefaults),
+          "hideDockWhenClosed explicitly persisted false is respected")
+    check(desiredActivationPolicy(hideDockWhenClosed: true) == .accessory &&
+          desiredActivationPolicy(hideDockWhenClosed: false) == .regular,
+          "activation policy stays accessory when hideDockWhenClosed is true")
+
+    let toolbarButton = ToolbarIconButton(symbol: "ladybug", label: "Diagnostics", target: nil, action: nil)
+    check(toolbarButton.intrinsicContentSize == NSSize(width: 28, height: 28) &&
+          toolbarButton.frame.size == NSSize(width: 28, height: 28) && !toolbarButton.isBordered,
+          "toolbar action buttons use 28 × 28 pt borderless hit targets")
+    check(toolbarButton.image?.isTemplate == true &&
+          toolbarButton.toolTip == "Diagnostics" &&
+          toolbarButton.accessibilityLabel() == "Diagnostics",
+          "toolbar action buttons expose template icon, tooltip and accessibility label")
+    check(DashboardMetrics.listHorizontalPadding == 16 && DashboardMetrics.listBottomPadding == 14 &&
+          DashboardMetrics.headerTopPadding == 20 && DashboardMetrics.detailsPadding == 20 &&
+          DashboardMetrics.cardPadding == 14 && DashboardMetrics.listRowVerticalPadding == 6,
+          "dashboard panes share consistent native padding metrics")
+
+    check(SettingsWindowLayout.contentWidth == 600 &&
+          SettingsWindowLayout.horizontalPadding == 24 &&
+          SettingsWindowLayout.labelColumnWidth == 124 &&
+          SettingsWindowLayout.fieldColumnOffset == 136,
+          "settings window uses compact width, 24 pt insets and a 124 pt label column")
+    check(SettingsWindowLayout.clampedContentHeight(100) == SettingsWindowLayout.minContentHeight &&
+          SettingsWindowLayout.clampedContentHeight(400) == 400 &&
+          SettingsWindowLayout.clampedContentHeight(2000) == SettingsWindowLayout.maxContentHeight,
+          "settings window height clamps to snug min/max bounds")
+    let oldSettingsFrame = NSRect(x: 120, y: 200, width: 600, height: 540)
+    let resizedSettingsFrame = SettingsWindowLayout.framePreservingTopLeft(from: oldSettingsFrame,
+                                                                           contentHeight: 380,
+                                                                           chromeHeight: 72)
+    check(resizedSettingsFrame.minX == oldSettingsFrame.minX &&
+          resizedSettingsFrame.maxY == oldSettingsFrame.maxY &&
+          resizedSettingsFrame.height == 452,
+          "settings resize preserves the top-left origin as tab height changes")
     check(TailbarGlyph.bridge == [3, 4, 5, 6, 8], "connected glyph is Tailbar's bridge: middle row plus bottom corners")
     check((0..<TailbarGlyph.frameCount).allSatisfy { !TailbarGlyph.connectingFrame($0).isEmpty }, "every connecting frame shows a dot")
     check(TailbarGlyph.connectingFrame(TailbarGlyph.buildOrder.count - 1) == TailbarGlyph.bridge, "connecting animation completes the bridge")

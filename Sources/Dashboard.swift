@@ -51,6 +51,20 @@ struct DeviceRow: Identifiable {
     }
 }
 
+/// Consistent spacing metrics shared by the dashboard, Xray panes and
+/// diagnostics so every pane uses native macOS insets and alignment.
+enum DashboardMetrics {
+    static let listHorizontalPadding: CGFloat = 16
+    static let listBottomPadding: CGFloat = 14
+    static let headerTopPadding: CGFloat = 20
+    static let detailsPadding: CGFloat = 20
+    static let cardPadding: CGFloat = 14
+    static let cardCornerRadius: CGFloat = 10
+    static let listRowHorizontalPadding: CGFloat = 8
+    static let listRowVerticalPadding: CGFloat = 6
+    static let toolbarIconSize: CGFloat = 28
+}
+
 final class DashboardModel: ObservableObject {
     @Published var status: TSStatus?
     @Published var prefs: TSPrefs?
@@ -63,7 +77,7 @@ final class DashboardModel: ObservableObject {
     @Published var selected: String?
     @Published var sheet: String?
     @Published var xraySheet: String?
-    @Published var hideDock = UserDefaults.standard.bool(forKey: "hideDockWhenClosed")
+    @Published var hideDock = TailbarPreferences.hideDockWhenClosed
     @Published var reconnectAcrossSleep = true
     @Published var autoRepair = true
     @Published var networkHealth = "Network not checked yet"
@@ -379,7 +393,7 @@ private struct DashboardView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.section)
                 .font(.system(size: 22, weight: .semibold))
-                .padding(.top, 20)
+                .padding(.top, DashboardMetrics.headerTopPadding)
             searchField
             if model.section == "Exit Nodes" {
                 exitNodePill
@@ -415,8 +429,8 @@ private struct DashboardView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, DashboardMetrics.listHorizontalPadding)
+        .padding(.bottom, DashboardMetrics.listBottomPadding)
     }
 
     private var searchField: some View {
@@ -504,7 +518,7 @@ private struct DashboardView: View {
                     addressesCard(device)
                     infoCard(device)
                 }
-                .padding(22)
+                .padding(DashboardMetrics.detailsPadding)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         } else {
@@ -644,8 +658,8 @@ private struct DeviceListRow: View {
                     .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
                     .padding(.leading, 13)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, DashboardMetrics.listRowHorizontalPadding)
+            .padding(.vertical, DashboardMetrics.listRowVerticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(RoundedRectangle(cornerRadius: 7))
@@ -706,10 +720,10 @@ private struct DetailCard<Content: View>: View {
                 .foregroundStyle(.secondary)
             content
         }
-        .padding(14)
+        .padding(DashboardMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DashboardMetrics.cardCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: DashboardMetrics.cardCornerRadius).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
     }
 }
 
@@ -784,6 +798,65 @@ private struct DetailKeyValueRow: View {
     }
 }
 
+/// Compact 28×28 toolbar button with native hover/active feedback. Used for
+/// the trailing dashboard toolbar actions instead of bare unbordered images,
+/// which collapse into one another on macOS 15+/Tahoe.
+final class ToolbarIconButton: NSButton {
+    static let side: CGFloat = DashboardMetrics.toolbarIconSize
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var hoverArea: NSTrackingArea?
+
+    init(symbol: String, label: String, target: AnyObject?, action: Selector?) {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.side, height: Self.side))
+        isBordered = false
+        setButtonType(.momentaryChange)
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        self.target = target
+        self.action = action
+        toolTip = label
+        setAccessibilityLabel(label)
+        focusRingType = .none
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: Self.side, height: Self.side) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered || isHighlighted {
+            let rect = bounds.insetBy(dx: 1, dy: 1)
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : 0.08).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     let model = DashboardModel()
     var onConnect: (() -> Void)? { didSet { model.onConnect = onConnect } }
@@ -830,6 +903,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
         window.toolbarStyle = .unified
         window.minSize = NSSize(width: 840, height: 500)
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.managed, .fullScreenPrimary]
         window.setFrameAutosaveName("TailbarWindowV1")
         super.init(window: window)
         window.delegate = self
@@ -865,15 +939,19 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
         // Apple's AppKit WWDC25 guidance for custom toolbar content.
         item.isBordered = false
         if id.rawValue == "connection" {
+            item.label = "Connection"
             item.view = NSHostingView(rootView: ConnectionHeader(model: model))
         } else {
             let symbols = ["diagnostics": "ladybug", "settings": "slider.horizontal.3", "account": "person.crop.circle.fill"]
             let labels = ["diagnostics": "Diagnostics", "settings": "Settings", "account": "Account"]
-            item.label = labels[id.rawValue] ?? ""
-            item.toolTip = item.label
-            item.image = NSImage(systemSymbolName: symbols[id.rawValue] ?? "circle", accessibilityDescription: item.label)
-            item.target = self
-            item.action = id.rawValue == "diagnostics" ? #selector(diagnosticsAction) : id.rawValue == "settings" ? #selector(settingsAction) : #selector(accountAction)
+            let label = labels[id.rawValue] ?? ""
+            let action: Selector = id.rawValue == "diagnostics" ? #selector(diagnosticsAction)
+                : id.rawValue == "settings" ? #selector(settingsAction) : #selector(accountAction)
+            item.label = label
+            item.toolTip = label
+            let button = ToolbarIconButton(symbol: symbols[id.rawValue] ?? "circle",
+                                           label: label, target: self, action: action)
+            item.view = button
         }
         return item
     }

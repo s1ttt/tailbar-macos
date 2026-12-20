@@ -49,15 +49,15 @@ struct XrayListView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             header
             inlineNotices
             searchField
             toolbarRow
             serverList
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, DashboardMetrics.listHorizontalPadding)
+        .padding(.bottom, DashboardMetrics.listBottomPadding)
         .sheet(item: activeSheetBinding) { sheet in
             switch sheet {
             case .importConfig:
@@ -92,7 +92,7 @@ struct XrayListView: View {
             Spacer(minLength: 8)
             addMenu
         }
-        .padding(.top, 20)
+        .padding(.top, DashboardMetrics.headerTopPadding)
     }
 
     private var addMenu: some View {
@@ -104,8 +104,8 @@ struct XrayListView: View {
             Button("Add Subscription…") { model.xraySheet = XrayDashboardSheet.addSubscription.rawValue }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 11, weight: .semibold))
-                .frame(width: 22, height: 22)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
@@ -372,8 +372,8 @@ struct XrayListView: View {
                     .lineLimit(1)
                     .padding(.leading, 13)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, DashboardMetrics.listRowHorizontalPadding)
+            .padding(.vertical, DashboardMetrics.listRowVerticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? Color.accentColor : Color.clear,
                         in: RoundedRectangle(cornerRadius: 7))
@@ -436,7 +436,7 @@ struct XrayDetailsView: View {
                 }
                 subscriptionsSection
             }
-            .padding(20)
+            .padding(DashboardMetrics.detailsPadding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
@@ -452,7 +452,7 @@ struct XrayDetailsView: View {
 
     private func selectedHeader(_ target: XrayConfigTarget) -> some View {
         let active = model.xrayActiveConfigID == target.id
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(target.displayName)
                     .font(.system(size: 20, weight: .semibold))
@@ -472,7 +472,7 @@ struct XrayDetailsView: View {
     }
 
     private func actionBar(_ target: XrayConfigTarget, active: Bool) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Button(primaryActionTitle(active: active)) {
                 performPrimaryAction(target, active: active)
             }
@@ -551,8 +551,8 @@ struct XrayDetailsView: View {
                     latencyRow(target)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
+            .padding(.horizontal, DashboardMetrics.cardPadding)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .xrayCard()
         }
@@ -736,7 +736,7 @@ struct XrayDetailsView: View {
             }
             .controlSize(.small)
         }
-        .padding(10)
+        .padding(DashboardMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .xrayCard()
     }
