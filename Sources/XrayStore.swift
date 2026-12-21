@@ -22,6 +22,9 @@ struct XrayStoreData: Codable, Equatable {
     /// manually for panels with HWID limits.
     var sendHWID: Bool
     var hwid: String
+    /// Server/profile IDs pinned to the `Favorites` section at the top of the
+    /// Xray list. Stored as an ordered array for deterministic JSON.
+    var favoriteProfileIDs: [String]
 
     init(schemaVersion: Int = XrayStoreData.currentSchemaVersion,
          subscriptions: [XraySubscription] = [],
@@ -31,7 +34,8 @@ struct XrayStoreData: Codable, Equatable {
          autoConnect: Bool = false,
          pingSettings: XrayPingSettings = .default,
          sendHWID: Bool = false,
-         hwid: String = UUID().uuidString.lowercased()) {
+         hwid: String = UUID().uuidString.lowercased(),
+         favoriteProfileIDs: [String] = []) {
         self.schemaVersion = schemaVersion
         self.subscriptions = subscriptions
         self.profiles = profiles
@@ -41,6 +45,7 @@ struct XrayStoreData: Codable, Equatable {
         self.pingSettings = pingSettings
         self.sendHWID = sendHWID
         self.hwid = hwid
+        self.favoriteProfileIDs = favoriteProfileIDs
     }
 
     enum CodingKeys: String, CodingKey {
@@ -53,6 +58,7 @@ struct XrayStoreData: Codable, Equatable {
         case pingSettings
         case sendHWID
         case hwid
+        case favoriteProfileIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -68,6 +74,7 @@ struct XrayStoreData: Codable, Equatable {
         pingSettings = decodedPingSettings.sanitized()
         sendHWID = try container.decodeIfPresent(Bool.self, forKey: .sendHWID) ?? false
         hwid = try container.decodeIfPresent(String.self, forKey: .hwid) ?? ""
+        favoriteProfileIDs = try container.decodeIfPresent([String].self, forKey: .favoriteProfileIDs) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -81,13 +88,14 @@ struct XrayStoreData: Codable, Equatable {
         try container.encode(pingSettings.sanitized(), forKey: .pingSettings)
         try container.encode(sendHWID, forKey: .sendHWID)
         try container.encode(hwid, forKey: .hwid)
+        try container.encode(favoriteProfileIDs, forKey: .favoriteProfileIDs)
     }
 }
 
 extension XrayStoreData: CustomStringConvertible, CustomDebugStringConvertible {
     /// Redacted summary: no URLs, raw JSON, tokens or credentials.
     var description: String {
-        "XrayStoreData(schema: \(schemaVersion), subscriptions: \(subscriptions.count), profiles: \(profiles.count), importedConfigs: \(importedConfigs.count), selected: \(selectedProfileID == nil ? "none" : "set"), autoConnect: \(autoConnect))"
+        "XrayStoreData(schema: \(schemaVersion), subscriptions: \(subscriptions.count), profiles: \(profiles.count), importedConfigs: \(importedConfigs.count), favorites: \(favoriteProfileIDs.count), selected: \(selectedProfileID == nil ? "none" : "set"), autoConnect: \(autoConnect))"
     }
     var debugDescription: String { description }
 }
@@ -122,6 +130,20 @@ extension XrayStoreData {
 
     func containsSubscriptionID(_ subscriptionID: String) -> Bool {
         subscriptions.contains { $0.id == subscriptionID }
+    }
+
+    func isFavorite(id: String) -> Bool {
+        favoriteProfileIDs.contains(id)
+    }
+
+    @discardableResult
+    mutating func toggleFavorite(id: String) -> Bool {
+        if let index = favoriteProfileIDs.firstIndex(of: id) {
+            favoriteProfileIDs.remove(at: index)
+            return false
+        }
+        favoriteProfileIDs.append(id)
+        return true
     }
 }
 
@@ -186,12 +208,14 @@ enum XraySubscriptionReconciler {
             usedIDs.insert(match.id)
         }
 
+        result.isPinned = previous.isPinned
+        result.isAutoUpdateEnabled = previous.isAutoUpdateEnabled
         return result
     }
 
     static func sameProfile(_ lhs: XrayProfile, _ rhs: XrayProfile) -> Bool {
-        if let left = lhs.sourceURI, let right = rhs.sourceURI, !left.isEmpty, !right.isEmpty {
-            return left == right
+        if let left = lhs.sourceURI, let right = rhs.sourceURI, !left.isEmpty, !right.isEmpty, left == right {
+            return true
         }
         return lhs.protocol == rhs.protocol &&
             lhs.host == rhs.host &&
@@ -206,6 +230,58 @@ enum XraySubscriptionReconciler {
     static func sameImportedConfig(_ lhs: XrayImportedConfig, _ rhs: XrayImportedConfig) -> Bool {
         if lhs.rawJSON == rhs.rawJSON { return true }
         return lhs.name == rhs.name && lhs.isFullConfig == rhs.isFullConfig
+    }
+}
+
+/// Keeps favorite server IDs pointing at the refreshed server even if its
+/// profile ID was regenerated (for example when a panel rewrites a URI's
+/// query). Matches by the stable `subscriptionID + protocol + host + port +
+/// name` server key.
+enum XrayFavoriteReconciler {
+    static func stableKey(for profile: XrayProfile) -> String {
+        [profile.subscriptionID ?? "", profile.protocol.rawValue, profile.host, String(profile.port), profile.name]
+            .joined(separator: "\u{1F}")
+    }
+
+    static func stableKey(for config: XrayImportedConfig) -> String {
+        [config.subscriptionID ?? "", "imported", config.name, String(config.isFullConfig)]
+            .joined(separator: "\u{1F}")
+    }
+
+    static func remapping(_ favoriteIDs: [String], from previous: XraySubscription, to updated: XraySubscription) -> [String] {
+        let favoriteSet = Set(favoriteIDs)
+        let previousIDs = Set(previous.profiles.map(\.id) + previous.importedConfigs.map(\.id))
+        var result = favoriteIDs.filter { !previousIDs.contains($0) }
+
+        let previousFavoriteProfiles = previous.profiles.filter { favoriteSet.contains($0.id) }
+        if !previousFavoriteProfiles.isEmpty {
+            let keys = Set(previousFavoriteProfiles.map(stableKey(for:)))
+            let updatedIDs = Set(updated.profiles.map(\.id))
+            let matchedIDs = updated.profiles.filter { keys.contains(stableKey(for: $0)) }.map(\.id)
+            for id in matchedIDs where !result.contains(id) {
+                result.append(id)
+            }
+            for profile in previousFavoriteProfiles
+            where updatedIDs.contains(profile.id) && !result.contains(profile.id) {
+                result.append(profile.id)
+            }
+        }
+
+        let previousFavoriteConfigs = previous.importedConfigs.filter { favoriteSet.contains($0.id) }
+        if !previousFavoriteConfigs.isEmpty {
+            let keys = Set(previousFavoriteConfigs.map(stableKey(for:)))
+            let updatedIDs = Set(updated.importedConfigs.map(\.id))
+            let matchedIDs = updated.importedConfigs.filter { keys.contains(stableKey(for: $0)) }.map(\.id)
+            for id in matchedIDs where !result.contains(id) {
+                result.append(id)
+            }
+            for config in previousFavoriteConfigs
+            where updatedIDs.contains(config.id) && !result.contains(config.id) {
+                result.append(config.id)
+            }
+        }
+
+        return result
     }
 }
 
@@ -354,6 +430,18 @@ final class XrayStore {
 }
 
 extension XrayStore: CustomStringConvertible, CustomDebugStringConvertible {
+    func isFavorite(id: String) -> Bool {
+        (try? load())?.isFavorite(id: id) ?? false
+    }
+
+    @discardableResult
+    func toggleFavorite(id: String) throws -> Bool {
+        var data = try load()
+        let isFavorite = data.toggleFavorite(id: id)
+        try save(data)
+        return isFavorite
+    }
+
     var description: String {
         "XrayStore(file: \(fileURL.lastPathComponent))"
     }

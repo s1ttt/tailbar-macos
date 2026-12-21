@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -571,6 +572,165 @@ func runXrayUISelfTests() {
           "Manager imports JSON file and selects it when nothing was selected")
     try! manager.removeSubscription(id: added.id)
     check(manager.data.subscriptions.isEmpty, "Subscription can be removed")
+
+    // MARK: Favorites, pinned subscriptions, edit/copy helpers
+
+    check(storeData.favoriteProfileIDs.isEmpty && !storeData.isFavorite(id: "profile-a"),
+          "Store favorites default to empty")
+    var favoriteData = storeData
+    check(favoriteData.toggleFavorite(id: "profile-b") && favoriteData.isFavorite(id: "profile-b") &&
+          favoriteData.favoriteProfileIDs == ["profile-b"],
+          "toggleFavorite adds favorite profile ID")
+    check(!favoriteData.toggleFavorite(id: "profile-b") && !favoriteData.isFavorite(id: "profile-b") &&
+          favoriteData.favoriteProfileIDs.isEmpty,
+          "toggleFavorite removes favorite profile ID")
+    favoriteData.toggleFavorite(id: "profile-b")
+    favoriteData.toggleFavorite(id: "profile-delta")
+    favoriteData.toggleFavorite(id: "manual-1")
+
+    let favURL = tempStoreURL("favorites")
+    let favStore = XrayStore(fileURL: favURL)
+    try! favStore.save(favoriteData)
+    check(try! favStore.load().favoriteProfileIDs == ["profile-b", "profile-delta", "manual-1"] &&
+          favStore.isFavorite(id: "profile-delta"),
+          "Favorites persist through XrayStore save/load")
+    let legacyFavURL = tempStoreURL("legacy-favorites")
+    try! FileManager.default.createDirectory(at: legacyFavURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data("{\"schemaVersion\":1,\"profiles\":[]}".utf8).write(to: legacyFavURL)
+    check(try! XrayStore(fileURL: legacyFavURL).load().favoriteProfileIDs.isEmpty,
+          "Legacy xray-store.json without favoriteProfileIDs decodes without error")
+
+    let favManager = XrayManager(store: XrayStore(fileURL: tempStoreURL("favorites-manager")), client: missingClient)
+    try! favManager.importText("trojan://pass@example.com:443#Fav Manager")
+    let favProfileID = favManager.data.profiles[0].id
+    check(try! favManager.toggleFavorite(id: favProfileID) && favManager.isFavorite(id: favProfileID) &&
+          (try! favManager.store.load()).isFavorite(id: favProfileID),
+          "Manager toggleFavorite persists to disk")
+    check(XrayManager(store: favManager.store, client: missingClient).isFavorite(id: favProfileID),
+          "Favorites survive manager reload")
+
+    let favoriteSections = xrayServerSections(from: favoriteData)
+    check(favoriteSections.map(\.id) == ["__favorites__", "sub-1", "sub-2", "__manual__"] &&
+          favoriteSections.first?.title == "Favorites" && favoriteSections.first?.isFavorites == true,
+          "Favorites section is the very first section above subscriptions")
+    check(favoriteSections.first?.rows.map(\.id) == ["profile-b", "profile-delta", "manual-1"],
+          "Favorites section contains all favorited servers in store order")
+    let favoriteQuery = xrayServerSections(from: favoriteData, query: "beta.example")
+    check(favoriteQuery.map(\.id) == ["__favorites__", "sub-1"] &&
+          favoriteQuery.first?.rows.map(\.id) == ["profile-b"],
+          "Favorites section respects search query")
+    let favoriteQueryMiss = xrayServerSections(from: favoriteData, query: "Alpha Reality")
+    check(favoriteQueryMiss.map(\.id) == ["sub-1"] && favoriteQueryMiss.first?.isFavorites == false,
+          "Favorites section is hidden when no favorite matches query")
+    let favoritePing = xrayServerSections(from: favoriteData, sort: .ping, pingResults: [
+        "manual-1": XrayPingResult.success(profileID: "manual-1", latencyMs: 20),
+        "profile-b": XrayPingResult.success(profileID: "profile-b", latencyMs: 100)
+    ])
+    check(favoritePing.first?.rows.map(\.id) == ["manual-1", "profile-b", "profile-delta"],
+          "Favorites section respects selected sort order")
+
+    var pinnedData = storeData
+    pinnedData.subscriptions[1].isPinned = true
+    pinnedData.favoriteProfileIDs = ["profile-delta"]
+    let pinnedSections = xrayServerSections(from: pinnedData)
+    check(pinnedSections.map(\.id) == ["__favorites__", "sub-2", "sub-1", "__manual__"],
+          "Pinned subscriptions sort above unpinned subscriptions right below Favorites")
+    check(xrayOrderedSubscriptions(pinnedData.subscriptions).map(\.id) == ["sub-2", "sub-1"],
+          "Subscription ordering helper puts pinned first and preserves relative order")
+
+    let legacySubJSON = #"{"id":"legacy","name":"Legacy","updateInterval":3600,"profiles":[],"importedConfigs":[],"skippedEntries":0}"#
+    let legacySub = try! JSONDecoder().decode(XraySubscription.self, from: Data(legacySubJSON.utf8))
+    check(!legacySub.isPinned && legacySub.isAutoUpdateEnabled && legacySub.updateInterval == 3600,
+          "Legacy subscription missing isPinned/auto-update decodes with safe defaults")
+    var pinnedSub = subscriptionOne
+    pinnedSub.isPinned = true
+    pinnedSub.isAutoUpdateEnabled = false
+    let pinnedRoundTrip = try! JSONDecoder().decode(XraySubscription.self, from: JSONEncoder().encode(pinnedSub))
+    check(pinnedRoundTrip == pinnedSub && pinnedRoundTrip.isPinned && !pinnedRoundTrip.isAutoUpdateEnabled,
+          "Subscription pin and manual auto-update flags round-trip")
+
+    let subEditURL = tempStoreURL("sub-edit")
+    let subEditStore = XrayStore(fileURL: subEditURL)
+    try! subEditStore.save(XrayStoreData(subscriptions: [
+        XraySubscription(id: "sub-a", name: "First", url: "https://example.com/first"),
+        XraySubscription(id: "sub-b", name: "Second", url: "https://example.com/second")
+    ]))
+    let subEditManager = XrayManager(store: subEditStore, client: missingClient)
+    check(try! subEditManager.setSubscriptionPinned(id: "sub-b", isPinned: true) &&
+          subEditManager.data.subscriptions.first { $0.id == "sub-b" }?.isPinned == true &&
+          (try! subEditStore.load()).subscriptions.first { $0.id == "sub-b" }?.isPinned == true,
+          "Pin subscription persists on disk")
+    check(try! subEditManager.toggleSubscriptionPinned(id: "sub-b") == false &&
+          subEditManager.data.subscriptions.first { $0.id == "sub-b" }?.isPinned == false,
+          "Toggle subscription pin unpins and persists")
+    try! subEditManager.updateSubscription(id: "sub-a", name: "  Renamed  ", url: " https://example.com/renamed ")
+    check(subEditManager.data.subscriptions.first { $0.id == "sub-a" }?.name == "Renamed" &&
+          subEditManager.data.subscriptions.first { $0.id == "sub-a" }?.url == "https://example.com/renamed" &&
+          (try! subEditStore.load()).subscriptions.first { $0.id == "sub-a" }?.url == "https://example.com/renamed",
+          "Subscription edit trims and persists name and URL")
+    do {
+        try subEditManager.updateSubscription(id: "sub-a", name: "Bad", url: "ftp://invalid")
+        check(false, "Subscription edit rejects invalid URL")
+    } catch let error as XrayManagerError {
+        check(error == .invalidSubscriptionURL, "Subscription edit invalid URL throws typed error")
+    } catch {
+        check(false, "Subscription edit threw unexpected error")
+    }
+    try! subEditManager.setSubscriptionAutoUpdate(id: "sub-a", enabled: false)
+    let manualSub = subEditManager.data.subscriptions.first { $0.id == "sub-a" }!
+    check(!manualSub.isAutoUpdateEnabled && !XrayAutoUpdatePolicy.isDue(manualSub, now: dueNow.addingTimeInterval(86400 * 30)),
+          "Manual auto-update disables due refresh")
+    try! subEditManager.setSubscriptionInterval(id: "sub-a", seconds: 3600)
+    let resumedSub = subEditManager.data.subscriptions.first { $0.id == "sub-a" }!
+    check(resumedSub.isAutoUpdateEnabled && resumedSub.updateInterval == 3600,
+          "Choosing an interval re-enables auto-update")
+
+    check(xraySubscriptionTargetIDs(from: storeData, subscriptionID: "sub-1") == ["profile-a", "profile-b"] &&
+          xraySubscriptionTargetIDs(from: storeData, subscriptionID: "sub-2") == ["profile-delta"] &&
+          xraySubscriptionTargetIDs(from: storeData, subscriptionID: "missing").isEmpty,
+          "Per-subscription ping target IDs filter to one subscription")
+    let subJSONData = XrayStoreData(subscriptions: [
+        XraySubscription(id: "sub-json", name: "JSON Sub", importedConfigs: [importedConfig])
+    ])
+    check(xraySubscriptionTargetIDs(from: subJSONData, subscriptionID: "sub-json") == ["import-1"],
+          "Per-subscription ping targets include imported JSON configs")
+    check(xraySubscriptionCopyText(subscriptionOne) == "https://sub.example.com/\(secretToken)/path" &&
+          xraySubscriptionCopyText(XraySubscription(name: "Blank", url: "  ")) == nil,
+          "Subscription copy helper returns trimmed URL or nil")
+
+    var refreshedProfile = profileB
+    refreshedProfile.id = "profile-b-fresh-id"
+    refreshedProfile.sourceURI = "trojan://changed@beta.example:8443#Beta"
+    let refreshedSub = XraySubscription(id: "sub-1", name: "Paid Sub",
+                                        url: subscriptionOne.url,
+                                        profiles: [refreshedProfile],
+                                        isPinned: true)
+    var storedPinnedSub = subscriptionOne
+    storedPinnedSub.isPinned = true
+    let reconciledSub = XraySubscriptionReconciler.preservingIDs(in: refreshedSub, from: storedPinnedSub)
+    check(reconciledSub.profiles.first?.id == "profile-b" && reconciledSub.isPinned,
+          "Reconciler preserves profile IDs and pin flag across refresh")
+    let remappedFavorites = XrayFavoriteReconciler.remapping(["profile-b", "profile-a"],
+                                                             from: subscriptionOne,
+                                                             to: refreshedSub)
+    check(remappedFavorites == ["profile-b-fresh-id"],
+          "Favorites remap by stable server key when refresh regenerates profile ID")
+    let keptFavorites = XrayFavoriteReconciler.remapping(["profile-b"],
+                                                         from: subscriptionOne,
+                                                         to: reconciledSub)
+    check(keptFavorites == ["profile-b"],
+          "Favorites keep matching profile ID after refresh reconciliation")
+    let dashboardFav = DashboardModel()
+    dashboardFav.xrayData = favoriteData
+    check(dashboardFav.isFavorite(id: "profile-b") && !dashboardFav.isFavorite(id: "profile-a"),
+          "Dashboard model exposes isFavorite")
+    var dashboardToggled: String?
+    dashboardFav.onXrayToggleFavorite = { dashboardToggled = $0 }
+    dashboardFav.toggleFavorite(id: "profile-b")
+    check(dashboardToggled == "profile-b", "Dashboard model forwards toggleFavorite")
+    check(dashboardFav.copySubscriptionURL(subscriptionOne) &&
+          NSPasteboard.general.string(forType: .string) == xraySubscriptionCopyText(subscriptionOne),
+          "Dashboard copySubscriptionURL copies URL to pasteboard")
 
     // MARK: Manager helper lifecycle (missing helper + mock helper)
 

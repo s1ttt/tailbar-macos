@@ -281,6 +281,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.refresh()
             })
         }
+        // Recompute the activation policy whenever the user switches Desktop or
+        // full-screen Spaces: a visible window on the active Space keeps Tailbar
+        // `.regular` (Dock dot + menu bar); a window left on another Space while
+        // a full-screen app is active switches back to `.accessory` so clicking
+        // the status item opens its menu immediately.
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.applyActivationPolicy()
+        })
         // Cold launch is menu-bar only. A subsequent Dock/open event is
         // handled by applicationShouldHandleReopen and presents the window.
     }

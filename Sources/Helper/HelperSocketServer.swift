@@ -5,24 +5,33 @@ import Foundation
 ///
 /// Security model:
 /// - socket lives at a fixed root-owned path, directory is not client-writable
-/// - socket mode 0660 with owner root and the console user's primary group
+/// - socket mode 0666 (owner root:wheel) so the daemon can bind it at boot even
+///   when `/dev/console` is still root-owned (Login Window) and every later
+///   logged-in console user can still `connect()`; if the socket were 0660
+///   root:wheel, `connect()` fails with EACCES before authorization can run
 /// - every accepted connection is checked with getpeereid(); only root, the
 ///   current console user, or an explicit TAILBAR_ALLOWED_UID may talk to it
 /// - one newline-terminated JSON request/response per connection, bounded size
 ///   and timeouts; the helper never executes client-provided tangs/paths.
 final class HelperSocketServer {
     typealias RequestHandler = (XrayHelperRequest) -> XrayHelperResponse
+    static let socketPermissions: mode_t = 0o666
 
     private let socketPath: String
     private let log: (String) -> Void
+    private let allowedUIDsProvider: (() -> Set<uid_t>)?
     private let handler: RequestHandler
     private let queue = DispatchQueue(label: "app.tailbar.helper.ipc")
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
 
-    init(socketPath: String, log: @escaping (String) -> Void, handler: @escaping RequestHandler) {
+    init(socketPath: String,
+         log: @escaping (String) -> Void,
+         allowedUIDsProvider: (() -> Set<uid_t>)? = nil,
+         handler: @escaping RequestHandler) {
         self.socketPath = socketPath
         self.log = log
+        self.allowedUIDsProvider = allowedUIDsProvider
         self.handler = handler
     }
 
@@ -75,14 +84,14 @@ final class HelperSocketServer {
         }
 
         let ownerUID: uid_t = geteuid() == 0 ? 0 : geteuid()
-        let ownerGID: gid_t = geteuid() == 0 ? socketGroupID() : getegid()
+        let ownerGID: gid_t = geteuid() == 0 ? 0 : getegid()
         if chown(socketPath, ownerUID, ownerGID) != 0 {
             let code = errno
             close(fd)
             unlink(socketPath)
             throw HelperSocketError.posix("chown", code)
         }
-        if chmod(socketPath, 0o660) != 0 {
+        if chmod(socketPath, Self.socketPermissions) != 0 {
             let code = errno
             close(fd)
             unlink(socketPath)
@@ -110,7 +119,7 @@ final class HelperSocketServer {
             close(fd)
         }
         source = readSource
-        log("helper IPC listening at \(socketPath) (mode 0660, owner \(ownerUID):\(ownerGID))")
+        log("helper IPC listening at \(socketPath) (mode 0666, owner \(ownerUID):\(ownerGID))")
         readSource.resume()
     }
 
@@ -262,29 +271,31 @@ final class HelperSocketServer {
     }
 
     private func allowedPeerUIDs() -> Set<uid_t> {
-        var allowed: Set<uid_t> = [0, geteuid()]
-        if let consoleUID = consoleUserUID() {
-            allowed.insert(consoleUID)
+        if let allowedUIDsProvider {
+            return allowedUIDsProvider()
         }
-        if let override = ProcessInfo.processInfo.environment["TAILBAR_ALLOWED_UID"],
-           let value = uid_t(override.trimmingCharacters(in: .whitespaces)) {
-            allowed.insert(value)
-        }
-        return allowed
+        return helperAllowedPeerUIDs()
     }
+}
+
+func helperAllowedPeerUIDs(consoleUID: uid_t? = consoleUserUID(),
+                           effectiveUID: uid_t = geteuid(),
+                           environment: [String: String] = ProcessInfo.processInfo.environment) -> Set<uid_t> {
+    var allowed: Set<uid_t> = [0, effectiveUID]
+    if let consoleUID {
+        allowed.insert(consoleUID)
+    }
+    if let override = environment["TAILBAR_ALLOWED_UID"],
+       let value = uid_t(override.trimmingCharacters(in: .whitespaces)) {
+        allowed.insert(value)
+    }
+    return allowed
 }
 
 func consoleUserUID() -> uid_t? {
     var info = stat()
     guard stat("/dev/console", &info) == 0 else { return nil }
     return info.st_uid
-}
-
-private func socketGroupID() -> gid_t {
-    if let uid = consoleUserUID(), let entry = getpwuid(uid) {
-        return entry.pointee.pw_gid
-    }
-    return 0
 }
 
 enum HelperSocketError: Error, LocalizedError {

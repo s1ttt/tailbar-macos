@@ -235,6 +235,107 @@ func runXrayHelperSelfTests() {
     } else {
         check(false, "could not create mock timeout socket")
     }
+
+    // Helper socket permissions and getpeereid authorization.
+    check(HelperSocketServer.socketPermissions == 0o666,
+          "helper socket uses mode 0666 so boot-time root-owned /dev/console never blocks console-user connect()")
+    check(helperAllowedPeerUIDs(consoleUID: 0, effectiveUID: 501, environment: [:]) == Set<uid_t>([0, 501]),
+          "allowed peer UIDs include root, helper euid and root-owned boot console UID")
+    check(helperAllowedPeerUIDs(consoleUID: 501, effectiveUID: 0, environment: ["TAILBAR_ALLOWED_UID": " 777 "]) == Set<uid_t>([0, 501, 777]),
+          "allowed peer UIDs include live console user and TAILBAR_ALLOWED_UID override")
+    check(helperAllowedPeerUIDs(consoleUID: nil, effectiveUID: 501, environment: ["TAILBAR_ALLOWED_UID": "not-a-number"]) == Set<uid_t>([0, 501]),
+          "allowed peer UIDs tolerate missing console and ignore malformed override")
+
+    let socketTestPath = "/private/tmp/tailbar-helper-socket-\(UUID().uuidString).sock"
+    var serverLogs: [String] = []
+    let logLock = NSLock()
+    func recordServerLog(_ message: String) {
+        logLock.lock()
+        serverLogs.append(message)
+        logLock.unlock()
+    }
+    let statusHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        .success(id: request.id, status: XrayStatus(state: .disabled))
+    }
+    do {
+        let server = HelperSocketServer(socketPath: socketTestPath, log: recordServerLog, handler: statusHandler)
+        try server.start()
+        defer { server.stop() }
+        let mode = ((try FileManager.default.attributesOfItem(atPath: socketTestPath)[.posixPermissions]) as? NSNumber)?.intValue ?? -1
+        check(mode & 0o777 == 0o666,
+              "helper socket created at boot (root-owned /dev/console) is 0666 and connectable after login")
+        check(helperSocketCanConnect(path: socketTestPath),
+              "console user connect() succeeds on socket created with root-owned boot console")
+    } catch {
+        check(false, "could not start HelperSocketServer for permissions test: \(error)")
+    }
+
+    let rejectPath = "/private/tmp/tailbar-helper-reject-\(UUID().uuidString).sock"
+    do {
+        let server = HelperSocketServer(socketPath: rejectPath,
+                                        log: recordServerLog,
+                                        allowedUIDsProvider: { [geteuid() ^ 1] },
+                                        handler: statusHandler)
+        try server.start()
+        defer { server.stop() }
+        let connected = helperSocketCanConnect(path: rejectPath)
+        check(connected, "0666 socket accepts TCP-level connect before peer UID authorization")
+        check(helperSocketClosedByServer(path: rejectPath),
+              "getpeereid() authorization closes unauthorized peer UID without a response")
+        logLock.lock()
+        let logs = serverLogs
+        logLock.unlock()
+        check(logs.contains(where: { $0.contains("IPC rejected connection from uid \(geteuid())") }),
+              "unauthorized peer UID is rejected by getpeereid() check")
+    } catch {
+        check(false, "could not start rejecting HelperSocketServer: \(error)")
+    }
+}
+
+private func helperSocketConnect(path: String) -> Int32? {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let capacity = MemoryLayout.size(ofValue: address.sun_path)
+    guard path.utf8CString.count <= capacity else {
+        Darwin.close(fd)
+        return nil
+    }
+    withUnsafeMutablePointer(to: &address.sun_path) { pointer in
+        pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { destination in
+            path.withCString { source in
+                _ = strlcpy(destination, source, capacity)
+            }
+        }
+    }
+    let result = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+            Darwin.connect(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard result == 0 else {
+        Darwin.close(fd)
+        return nil
+    }
+    return fd
+}
+
+private func helperSocketCanConnect(path: String) -> Bool {
+    guard let fd = helperSocketConnect(path: path) else { return false }
+    Darwin.close(fd)
+    return true
+}
+
+private func helperSocketClosedByServer(path: String) -> Bool {
+    guard let fd = helperSocketConnect(path: path) else { return false }
+    defer { Darwin.close(fd) }
+    var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    let pollResult = poll(&descriptor, 1, 1500)
+    guard pollResult > 0 else { return false }
+    var buffer = [UInt8](repeating: 0, count: 16)
+    let received = recv(fd, &buffer, buffer.count, 0)
+    return received == 0
 }
 
 private func makeMockUnixSocket(at path: String) -> Int32? {

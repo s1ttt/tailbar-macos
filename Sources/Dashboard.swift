@@ -94,6 +94,9 @@ final class DashboardModel: ObservableObject {
     @Published var xrayNewSubscriptionURL = ""
     @Published var xrayNewSubscriptionName = ""
     @Published var xrayNewSubscriptionInterval: TimeInterval = XrayAutoUpdatePolicy.defaultInterval
+    @Published var xrayEditingSubscriptionID: String?
+    @Published var xrayEditSubscriptionName = ""
+    @Published var xrayEditSubscriptionURL = ""
     @Published var xrayNotice: String?
     @Published var xrayActionError: String?
     @Published var xrayPingResults: [String: XrayPingResult] = [:]
@@ -123,6 +126,11 @@ final class DashboardModel: ObservableObject {
     var onXrayRefreshSubscription: ((String) -> Void)?
     var onXrayRemoveSubscription: ((String) -> Void)?
     var onXraySetSubscriptionInterval: ((String, TimeInterval) -> Void)?
+    var onXraySetSubscriptionAutoUpdate: ((String, Bool) -> Void)?
+    var onXrayToggleSubscriptionPin: ((String) -> Void)?
+    var onXrayUpdateSubscription: ((String, String, String) -> Void)?
+    var onXrayToggleFavorite: ((String) -> Void)?
+    var onXrayPingSubscription: ((String) -> Void)?
     var onXrayImportText: ((String) -> Void)?
     var onXrayImportFile: (() -> Void)?
     var onXrayRemoveManualConfig: ((String) -> Void)?
@@ -195,6 +203,14 @@ final class DashboardModel: ObservableObject {
     var xrayActiveConfigID: String? {
         guard xrayPresentation.state == .running || xrayPresentation.state == .starting else { return nil }
         return xrayPresentation.configId
+    }
+    func isFavorite(id: String) -> Bool { xrayData.isFavorite(id: id) }
+    func toggleFavorite(id: String) { onXrayToggleFavorite?(id) }
+    @discardableResult
+    func copySubscriptionURL(_ subscription: XraySubscription) -> Bool {
+        guard let url = xraySubscriptionCopyText(subscription) else { return false }
+        copy(url)
+        return true
     }
     func chooseSection(_ name: String) { section = name; query = ""; selected = nil }
     func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
@@ -882,6 +898,11 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onXrayRefreshSubscription: ((String) -> Void)? { didSet { model.onXrayRefreshSubscription = onXrayRefreshSubscription } }
     var onXrayRemoveSubscription: ((String) -> Void)? { didSet { model.onXrayRemoveSubscription = onXrayRemoveSubscription } }
     var onXraySetSubscriptionInterval: ((String, TimeInterval) -> Void)? { didSet { model.onXraySetSubscriptionInterval = onXraySetSubscriptionInterval } }
+    var onXraySetSubscriptionAutoUpdate: ((String, Bool) -> Void)? { didSet { model.onXraySetSubscriptionAutoUpdate = onXraySetSubscriptionAutoUpdate } }
+    var onXrayToggleSubscriptionPin: ((String) -> Void)? { didSet { model.onXrayToggleSubscriptionPin = onXrayToggleSubscriptionPin } }
+    var onXrayUpdateSubscription: ((String, String, String) -> Void)? { didSet { model.onXrayUpdateSubscription = onXrayUpdateSubscription } }
+    var onXrayToggleFavorite: ((String) -> Void)? { didSet { model.onXrayToggleFavorite = onXrayToggleFavorite } }
+    var onXrayPingSubscription: ((String) -> Void)? { didSet { model.onXrayPingSubscription = onXrayPingSubscription } }
     var onXrayImportText: ((String) -> Void)? { didSet { model.onXrayImportText = onXrayImportText } }
     var onXrayImportFile: (() -> Void)? { didSet { model.onXrayImportFile = onXrayImportFile } }
     var onXrayRemoveManualConfig: ((String) -> Void)? { didSet { model.onXrayRemoveManualConfig = onXrayRemoveManualConfig } }

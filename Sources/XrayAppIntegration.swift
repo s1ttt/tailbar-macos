@@ -106,15 +106,19 @@ extension AppDelegate {
             empty.isEnabled = false
             chooseMenu.addItem(empty)
         }
-        for row in rows {
-            let item = NSMenuItem(title: "\(row.name) — \(row.protocolLabel)",
-                                  action: #selector(selectXrayProfileFromMenu(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.representedObject = row.id
-            item.state = snapshot.selectedProfileID == row.id ? .on : .off
-            item.toolTip = "\(row.endpoint) · \(row.securityTransport) · \(row.subscriptionName)"
-            chooseMenu.addItem(item)
+        let favoriteIDs = Set(snapshot.favoriteProfileIDs)
+        let favoriteRows = rows.filter { favoriteIDs.contains($0.id) }
+        if !favoriteRows.isEmpty {
+            let favoritesHeader = NSMenuItem(title: "Favorites", action: nil, keyEquivalent: "")
+            favoritesHeader.isEnabled = false
+            chooseMenu.addItem(favoritesHeader)
+            for row in favoriteRows {
+                chooseMenu.addItem(xrayChooseProfileMenuItem(row, selectedID: snapshot.selectedProfileID, starred: true))
+            }
+            chooseMenu.addItem(.separator())
+        }
+        for row in rows where !favoriteIDs.contains(row.id) {
+            chooseMenu.addItem(xrayChooseProfileMenuItem(row, selectedID: snapshot.selectedProfileID, starred: false))
         }
         choose.submenu = chooseMenu
         choose.isEnabled = !rows.isEmpty && !presentation.isBusy
@@ -136,6 +140,22 @@ extension AppDelegate {
         return submenu
     }
 
+    private func xrayChooseProfileMenuItem(_ row: XrayServerRow,
+                                           selectedID: String?,
+                                           starred: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: "\(row.name) — \(row.protocolLabel)",
+                              action: #selector(selectXrayProfileFromMenu(_:)),
+                              keyEquivalent: "")
+        item.target = self
+        item.representedObject = row.id
+        item.state = selectedID == row.id ? .on : .off
+        item.toolTip = "\(row.endpoint) · \(row.securityTransport) · \(row.subscriptionName)"
+        if starred {
+            item.image = NSImage(systemSymbolName: "star.fill", accessibilityDescription: "Favorite")
+        }
+        return item
+    }
+
     // MARK: Dashboard callback wiring (called from AppLifecycle.showDashboard)
 
     func wireXrayCallbacks(on controller: DashboardController) {
@@ -148,6 +168,21 @@ extension AppDelegate {
         controller.onXrayRemoveSubscription = { [weak self] id in self?.xrayRemoveSubscription(id: id) }
         controller.onXraySetSubscriptionInterval = { [weak self] id, seconds in
             self?.xraySetSubscriptionInterval(id: id, seconds: seconds)
+        }
+        controller.onXraySetSubscriptionAutoUpdate = { [weak self] id, enabled in
+            self?.xraySetSubscriptionAutoUpdate(id: id, enabled: enabled)
+        }
+        controller.onXrayToggleSubscriptionPin = { [weak self] id in
+            self?.toggleXraySubscriptionPin(id: id)
+        }
+        controller.onXrayUpdateSubscription = { [weak self] id, name, url in
+            self?.xrayUpdateSubscription(id: id, name: name, url: url)
+        }
+        controller.onXrayToggleFavorite = { [weak self] id in
+            self?.toggleXrayFavorite(id: id)
+        }
+        controller.onXrayPingSubscription = { [weak self] id in
+            self?.pingXraySubscription(id: id)
         }
         controller.onXrayImportText = { [weak self] text in self?.xrayImportText(text) }
         controller.onXrayImportFile = { [weak self] in self?.xrayImportFileAction() }
@@ -213,6 +248,43 @@ extension AppDelegate {
             try manager.setSubscriptionInterval(id: id, seconds: seconds)
             return "Auto-update set to every \(XrayAutoUpdatePolicy.intervalLabel(seconds))"
         }
+    }
+
+    func xraySetSubscriptionAutoUpdate(id: String, enabled: Bool) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.setSubscriptionAutoUpdate(id: id, enabled: enabled)
+            return enabled ? "Auto-update enabled" : "Auto-update set to manual"
+        }
+    }
+
+    func toggleXraySubscriptionPin(id: String) {
+        let manager = xrayManager
+        performXrayWork {
+            let pinned = try manager.toggleSubscriptionPinned(id: id)
+            return pinned ? "Pinned subscription to top" : "Unpinned subscription"
+        }
+    }
+
+    func xrayUpdateSubscription(id: String, name: String, url: String) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.updateSubscription(id: id, name: name, url: url)
+            return "Subscription details updated"
+        }
+    }
+
+    func toggleXrayFavorite(id: String) {
+        let manager = xrayManager
+        performXrayWork {
+            let favorite = try manager.toggleFavorite(id: id)
+            return favorite ? "Added to Favorites" : "Removed from Favorites"
+        }
+    }
+
+    func pingXraySubscription(id: String) {
+        xrayManager.pingSubscription(id: id)
+        refreshPingDashboardFields()
     }
 
     func xrayImportText(_ text: String) {
