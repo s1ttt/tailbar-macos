@@ -275,6 +275,10 @@ struct XraySubscription: Codable, Equatable, Sendable, Identifiable {
     var userInfo: XraySubscriptionUserInfo?
     var updatedAt: Date?
     var skippedEntries: Int
+    /// Pinned subscriptions sort above unpinned ones (right below Favorites).
+    var isPinned: Bool
+    /// When false the subscription is updated only manually (`Manual` menu item).
+    var isAutoUpdateEnabled: Bool
 
     init(id: String = UUID().uuidString,
          name: String = "Subscription",
@@ -284,7 +288,9 @@ struct XraySubscription: Codable, Equatable, Sendable, Identifiable {
          importedConfigs: [XrayImportedConfig] = [],
          userInfo: XraySubscriptionUserInfo? = nil,
          updatedAt: Date? = nil,
-         skippedEntries: Int = 0) {
+         skippedEntries: Int = 0,
+         isPinned: Bool = false,
+         isAutoUpdateEnabled: Bool = true) {
         self.id = id
         self.name = name
         self.url = url
@@ -294,6 +300,52 @@ struct XraySubscription: Codable, Equatable, Sendable, Identifiable {
         self.userInfo = userInfo
         self.updatedAt = updatedAt
         self.skippedEntries = skippedEntries
+        self.isPinned = isPinned
+        self.isAutoUpdateEnabled = isAutoUpdateEnabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case url
+        case updateInterval
+        case profiles
+        case importedConfigs
+        case userInfo
+        case updatedAt
+        case skippedEntries
+        case isPinned
+        case isAutoUpdateEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Subscription"
+        url = try container.decodeIfPresent(String.self, forKey: .url)
+        updateInterval = try container.decodeIfPresent(TimeInterval.self, forKey: .updateInterval) ?? 86400
+        profiles = try container.decodeIfPresent([XrayProfile].self, forKey: .profiles) ?? []
+        importedConfigs = try container.decodeIfPresent([XrayImportedConfig].self, forKey: .importedConfigs) ?? []
+        userInfo = try container.decodeIfPresent(XraySubscriptionUserInfo.self, forKey: .userInfo)
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        skippedEntries = try container.decodeIfPresent(Int.self, forKey: .skippedEntries) ?? 0
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isAutoUpdateEnabled = try container.decodeIfPresent(Bool.self, forKey: .isAutoUpdateEnabled) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(url, forKey: .url)
+        try container.encode(updateInterval, forKey: .updateInterval)
+        try container.encode(profiles, forKey: .profiles)
+        try container.encode(importedConfigs, forKey: .importedConfigs)
+        try container.encodeIfPresent(userInfo, forKey: .userInfo)
+        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
+        try container.encode(skippedEntries, forKey: .skippedEntries)
+        try container.encode(isPinned, forKey: .isPinned)
+        try container.encode(isAutoUpdateEnabled, forKey: .isAutoUpdateEnabled)
     }
 
     var redactedURL: String {

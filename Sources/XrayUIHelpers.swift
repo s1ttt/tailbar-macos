@@ -89,6 +89,9 @@ enum XrayAutoUpdatePolicy {
     static let minimumInterval: TimeInterval = 5 * 60
     static let defaultInterval: TimeInterval = 24 * 60 * 60
     static let intervalOptions: [TimeInterval] = [300, 900, 3600, 21600, 43200, 86400]
+    /// Compact options shown in the per-subscription section menu (`Manual` is
+    /// represented by `isAutoUpdateEnabled == false`).
+    static let menuIntervalOptions: [TimeInterval] = [3600, 21600, 43200, 86400]
 
     static func effectiveInterval(_ stored: TimeInterval) -> TimeInterval {
         guard stored.isFinite, stored > 0 else { return defaultInterval }
@@ -100,6 +103,7 @@ enum XrayAutoUpdatePolicy {
     }
 
     static func isDue(_ subscription: XraySubscription, now: Date = Date(), lastAttempt: Date? = nil) -> Bool {
+        guard subscription.isAutoUpdateEnabled else { return false }
         guard let url = subscription.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
             return false
         }
@@ -327,6 +331,33 @@ struct XrayServerSection: Identifiable, Equatable {
     let rows: [XrayServerRow]
 
     var isImported: Bool { subscription == nil }
+    var isFavorites: Bool { id == "__favorites__" }
+}
+
+/// Pinned subscriptions sort above unpinned ones while preserving the
+/// original store order within each group.
+func xrayOrderedSubscriptions(_ subscriptions: [XraySubscription]) -> [XraySubscription] {
+    subscriptions.enumerated()
+        .sorted { lhs, rhs in
+            if lhs.element.isPinned != rhs.element.isPinned { return lhs.element.isPinned }
+            return lhs.offset < rhs.offset
+        }
+        .map(\.element)
+}
+
+/// IDs of every profile and imported JSON config belonging to one subscription.
+func xraySubscriptionTargetIDs(from data: XrayStoreData, subscriptionID: String) -> [String] {
+    guard let subscription = data.subscriptions.first(where: { $0.id == subscriptionID }) else { return [] }
+    return subscription.profiles.map(\.id) + subscription.importedConfigs.map(\.id)
+}
+
+/// The URL copied by the subscription menu's Copy URL action, or nil when no
+/// URL is stored. Trims surrounding whitespace and never logs the token.
+func xraySubscriptionCopyText(_ subscription: XraySubscription) -> String? {
+    guard let url = subscription.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
+        return nil
+    }
+    return url
 }
 
 func xrayServerSections(from data: XrayStoreData,
@@ -351,7 +382,47 @@ func xrayServerSections(from data: XrayStoreData,
     }
 
     var sections: [XrayServerSection] = []
-    for subscription in data.subscriptions {
+
+    // Favorites appear above every subscription (and above pinned
+    // subscriptions), filtered by the current query and sorted with the list.
+    let favoriteIDs = Set(data.favoriteProfileIDs)
+    if !favoriteIDs.isEmpty {
+        var favoriteRows: [XrayServerRow] = []
+        for subscription in data.subscriptions {
+            for profile in subscription.profiles where favoriteIDs.contains(profile.id) {
+                favoriteRows.append(xrayProfileRow(profile,
+                                                   subscriptionName: subscription.name,
+                                                   pingResults: pingResults))
+            }
+            for config in subscription.importedConfigs where favoriteIDs.contains(config.id) {
+                favoriteRows.append(xrayImportedConfigRow(config,
+                                                          subscriptionName: subscription.name,
+                                                          pingResults: pingResults))
+            }
+        }
+        for profile in data.profiles where favoriteIDs.contains(profile.id) {
+            favoriteRows.append(xrayProfileRow(profile,
+                                               subscriptionName: "Manual",
+                                               pingResults: pingResults))
+        }
+        for config in data.importedConfigs where favoriteIDs.contains(config.id) {
+            favoriteRows.append(xrayImportedConfigRow(config,
+                                                      subscriptionName: "Manual",
+                                                      pingResults: pingResults))
+        }
+        if !trimmedQuery.isEmpty {
+            favoriteRows = favoriteRows.filter { $0.searchText.localizedCaseInsensitiveContains(trimmedQuery) }
+        }
+        favoriteRows = xraySortedRows(favoriteRows, sort: sort)
+        if !favoriteRows.isEmpty {
+            sections.append(XrayServerSection(id: "__favorites__",
+                                              title: "Favorites",
+                                              subscription: nil,
+                                              rows: favoriteRows))
+        }
+    }
+
+    for subscription in xrayOrderedSubscriptions(data.subscriptions) {
         let rows = matchingRows(profiles: subscription.profiles,
                                 configs: subscription.importedConfigs,
                                 subscriptionName: subscription.name)

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.12.0 — favorite Xray servers, subscription controls, Dock dot and helper socket fix (2026-12-21)
+
+- **Favorite Xray configs:** star any server to pin it in a top `Favorites`
+  section above all subscriptions and at the top of the menu bar
+  `Xray > Choose Profile` submenu. Favorites persist in the Xray store across
+  subscription refreshes, remap by stable server identity when a panel
+  regenerates profile IDs, and are pruned when the profile or subscription is
+  removed.
+- **Minimal subscription controls:** subscription headers expose quick Refresh
+  and per-subscription Ping buttons plus a `...` menu with `Update`,
+  `Ping Subscription`, `Pin to Top / Unpin`, `Copy URL`, `Auto-update`
+  interval, `Edit…` and `Remove`. Pinned subscriptions sort above unpinned ones
+  while preserving relative order, and a cleaner scrollbar gutter keeps the
+  scrollbar from overlapping star or menu buttons.
+- **Full native window plus Dock dot on Desktop and full-screen Space menu
+  bar:** `desiredActivationPolicy(hideDockWhenClosed:hasVisibleWindow:hasWindowOnActiveSpace:)`
+  combined with `NSWindow.isOnActiveSpace` and
+  `NSWorkspace.activeSpaceDidChangeNotification` keeps Tailbar `.regular` with
+  a lit Dock dot while a window is open on the current Desktop Space, and drops
+  to `.accessory` when all windows are closed or when switching to a full-screen
+  Space.
+- **Helper socket permission fix after reboot / lock screen:**
+  `/var/run/tailbar-helper.sock` now uses mode `0666` (`root:wheel`) with strict
+  `getpeereid()` console-UID authorization on every connection, eliminating
+  `Permission denied` errors when `TailbarHelper` starts at boot or on the lock
+  screen.
+- **Tests and docs:** `710` self-test checks and `54` watchdog routing checks
+  pass. Version `0.12.0` (build `21`).
+
 ## 0.11.2 — full-screen Space menu fix, toolbar spacing and compact Settings (2026-12-20)
 
 - **Keep `.accessory` activation policy while Hide Dock is enabled:** added

@@ -26,9 +26,14 @@ enum TailbarPreferences {
 /// Activation policy for the app. Keeping `.accessory` when `hideDockWhenClosed`
 /// is enabled (the default) guarantees the native `NSStatusItem` menu opens
 /// reliably over macOS full-screen Spaces even when Dashboard or Settings is
-/// open on another Desktop Space.
-func desiredActivationPolicy(hideDockWhenClosed: Bool) -> NSApplication.ActivationPolicy {
-    hideDockWhenClosed ? .accessory : .regular
+/// open on another Desktop Space. When a Tailbar window is actually visible on
+/// the active Space, switch to `.regular` so the open Dashboard/Settings window
+/// behaves like a real foreground macOS app (Dock dot, Cmd+Tab, app menu bar).
+func desiredActivationPolicy(hideDockWhenClosed: Bool,
+                             hasVisibleWindow: Bool,
+                             hasWindowOnActiveSpace: Bool) -> NSApplication.ActivationPolicy {
+    if !hideDockWhenClosed { return .regular }
+    return (hasVisibleWindow && hasWindowOnActiveSpace) ? .regular : .accessory
 }
 
 extension AppDelegate {
@@ -126,21 +131,49 @@ extension AppDelegate {
         return controller
     }
 
-    func applyActivationPolicy() {
-        let target = desiredActivationPolicy(hideDockWhenClosed: TailbarPreferences.hideDockWhenClosed)
+    /// Visible Tailbar windows, optionally ignoring one that is in the process
+    /// of closing (NSWindowDelegate's `windowWillClose` fires while AppKit
+    /// still reports the closing window as visible).
+    func visibleTailbarWindows(excluding excluded: NSWindow? = nil) -> [NSWindow] {
+        var windows: [NSWindow] = []
+        for window in [dashboard?.window, settingsWindow?.window] {
+            guard let window, window !== excluded, window.isVisible else { continue }
+            windows.append(window)
+        }
+        return windows
+    }
+
+    func applyActivationPolicy(excluding excluded: NSWindow? = nil) {
+        let visible = visibleTailbarWindows(excluding: excluded)
+        let target = desiredActivationPolicy(
+            hideDockWhenClosed: TailbarPreferences.hideDockWhenClosed,
+            hasVisibleWindow: !visible.isEmpty,
+            hasWindowOnActiveSpace: visible.contains { $0.isOnActiveSpace || $0.isKeyWindow }
+        )
         if NSApp.activationPolicy() != target {
             NSApp.setActivationPolicy(target)
         }
     }
 
     func restoreAccessoryPolicyIfNoWindowsVisible(closing closingWindow: NSWindow? = nil) {
-        applyActivationPolicy()
+        applyActivationPolicy(excluding: closingWindow)
+        // Re-evaluate once AppKit finishes closing the window so a stale
+        // `isVisible` never leaves an accessory app stuck on the Dock.
+        DispatchQueue.main.async { [weak self] in
+            self?.applyActivationPolicy()
+        }
     }
 
     @objc func showDashboard(_ sender: Any?) {
         applyActivationPolicy()
         let controller = ensureDashboardController()
         updateDashboard()
+        // Opening a window always opts into `.regular` immediately before
+        // ordering front so cold launch or opening from a full-screen Space
+        // creates a real foreground window with a live Dock dot.
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         controller.showWindow(nil)
         controller.window?.deminiaturize(nil)
         controller.window?.makeKeyAndOrderFront(nil)
@@ -164,6 +197,9 @@ extension AppDelegate {
                 self?.restoreAccessoryPolicyIfNoWindowsVisible(closing: windowController?.window)
             }
             settingsWindow = windowController
+        }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
         }
         settingsWindow?.showWindow(nil)
         settingsWindow?.window?.deminiaturize(nil)

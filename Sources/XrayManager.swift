@@ -695,6 +695,20 @@ final class XrayManager {
 
     // MARK: Store mutations
 
+    func isFavorite(id: String) -> Bool {
+        data.isFavorite(id: id)
+    }
+
+    @discardableResult
+    func toggleFavorite(id: String) throws -> Bool {
+        var isFavorite = false
+        try commitData { data in
+            isFavorite = data.toggleFavorite(id: id)
+        }
+        notifyUpdate()
+        return isFavorite
+    }
+
     func setAutoConnect(_ value: Bool) throws {
         try commitData { $0.autoConnect = value }
         if !value {
@@ -747,6 +761,12 @@ final class XrayManager {
         let snapshot = data
         let ids = snapshot.allProfiles.map(\.id) + snapshot.allImportedConfigs.map(\.id)
         pingProfiles(ids: ids)
+    }
+
+    /// Pings only the profiles and imported configs owned by one subscription.
+    func pingSubscription(id: String) {
+        let snapshot = data
+        pingProfiles(ids: xraySubscriptionTargetIDs(from: snapshot, subscriptionID: id))
     }
 
     func pingProfiles(ids: [String]) {
@@ -859,6 +879,61 @@ final class XrayManager {
                 throw XrayManagerError.subscriptionNotFound
             }
             data.subscriptions[index].updateInterval = normalized
+            data.subscriptions[index].isAutoUpdateEnabled = true
+        }
+        notifyUpdate()
+    }
+
+    func setSubscriptionAutoUpdate(id: String, enabled: Bool) throws {
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            data.subscriptions[index].isAutoUpdateEnabled = enabled
+        }
+        notifyUpdate()
+    }
+
+    @discardableResult
+    func setSubscriptionPinned(id: String, isPinned: Bool) throws -> Bool {
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            data.subscriptions[index].isPinned = isPinned
+        }
+        notifyUpdate()
+        return isPinned
+    }
+
+    @discardableResult
+    func toggleSubscriptionPinned(id: String) throws -> Bool {
+        var pinned = false
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            data.subscriptions[index].isPinned.toggle()
+            pinned = data.subscriptions[index].isPinned
+        }
+        notifyUpdate()
+        return pinned
+    }
+
+    func updateSubscription(id: String, name: String, url: String) throws {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard XraySubscriptionClient.isValidSubscriptionURL(trimmedURL) else {
+            throw XrayManagerError.invalidSubscriptionURL
+        }
+        try commitData { data in
+            guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
+                throw XrayManagerError.subscriptionNotFound
+            }
+            if !trimmedName.isEmpty {
+                data.subscriptions[index].name = trimmedName
+            }
+            data.subscriptions[index].url = trimmedURL
         }
         notifyUpdate()
     }
@@ -871,6 +946,7 @@ final class XrayManager {
             }
             let removed = data.subscriptions.remove(at: index)
             removedIDs = Set(removed.profiles.map(\.id) + removed.importedConfigs.map(\.id))
+            data.favoriteProfileIDs.removeAll { removedIDs.contains($0) }
             if let selected = data.selectedProfileID, removedIDs.contains(selected) {
                 data.selectedProfileID = nil
             }
@@ -935,14 +1011,19 @@ final class XrayManager {
                existing.name.isEmpty || existing.name.hasPrefix("Subscription ") {
                 parsed.name = title
             }
-            let updated = XraySubscriptionReconciler.preservingIDs(in: parsed, from: existing)
+            var updated = XraySubscriptionReconciler.preservingIDs(in: parsed, from: existing)
             try commitData { data in
                 guard let index = data.subscriptions.firstIndex(where: { $0.id == id }) else {
                     throw XrayManagerError.subscriptionNotFound
                 }
                 let previous = data.subscriptions[index]
+                updated.isPinned = previous.isPinned
+                updated.isAutoUpdateEnabled = previous.isAutoUpdateEnabled
                 let oldIDs = Set(previous.profiles.map(\.id) + previous.importedConfigs.map(\.id))
                 let newIDs = Set(updated.profiles.map(\.id) + updated.importedConfigs.map(\.id))
+                data.favoriteProfileIDs = XrayFavoriteReconciler.remapping(data.favoriteProfileIDs,
+                                                                           from: previous,
+                                                                           to: updated)
                 data.subscriptions[index] = updated
                 if let selected = data.selectedProfileID,
                    oldIDs.contains(selected),
@@ -983,6 +1064,7 @@ final class XrayManager {
             let before = data.profiles.count + data.importedConfigs.count
             data.profiles.removeAll { $0.id == id }
             data.importedConfigs.removeAll { $0.id == id }
+            data.favoriteProfileIDs.removeAll { $0 == id }
             removed = (data.profiles.count + data.importedConfigs.count) != before
             if removed && data.selectedProfileID == id {
                 data.selectedProfileID = nil

@@ -72,9 +72,16 @@ func runInterfaceSelfTests() {
     TailbarPreferences.hideDockWhenClosedSet(false, in: hideDockDefaults)
     check(!TailbarPreferences.hideDockWhenClosed(in: hideDockDefaults),
           "hideDockWhenClosed explicitly persisted false is respected")
-    check(desiredActivationPolicy(hideDockWhenClosed: true) == .accessory &&
-          desiredActivationPolicy(hideDockWhenClosed: false) == .regular,
-          "activation policy stays accessory when hideDockWhenClosed is true")
+    check(desiredActivationPolicy(hideDockWhenClosed: true, hasVisibleWindow: true, hasWindowOnActiveSpace: true) == .regular,
+          "Desktop Space with a visible window stays regular for Dock dot and app menu")
+    check(desiredActivationPolicy(hideDockWhenClosed: true, hasVisibleWindow: true, hasWindowOnActiveSpace: false) == .accessory,
+          "Full-screen Space where all Tailbar windows are on another Space stays accessory")
+    check(desiredActivationPolicy(hideDockWhenClosed: true, hasVisibleWindow: false, hasWindowOnActiveSpace: false) == .accessory &&
+          desiredActivationPolicy(hideDockWhenClosed: true, hasVisibleWindow: false, hasWindowOnActiveSpace: true) == .accessory,
+          "All windows closed stays accessory when hideDockWhenClosed is true")
+    check(desiredActivationPolicy(hideDockWhenClosed: false, hasVisibleWindow: false, hasWindowOnActiveSpace: false) == .regular &&
+          desiredActivationPolicy(hideDockWhenClosed: false, hasVisibleWindow: true, hasWindowOnActiveSpace: false) == .regular,
+          "hideDockWhenClosed false always stays regular")
 
     let toolbarButton = ToolbarIconButton(symbol: "ladybug", label: "Diagnostics", target: nil, action: nil)
     check(toolbarButton.intrinsicContentSize == NSSize(width: 28, height: 28) &&
