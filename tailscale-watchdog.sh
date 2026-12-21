@@ -35,6 +35,11 @@ exit_dns_installed=false
 saved_uplink_gw=""
 saved_uplink_if=""
 saved_uplink_subnet=""
+owned_subnet_routes=""
+owned_subnet_if=""
+owned_subnet_cidr=""
+owned_subnet_gw_route=""
+owned_subnet_gw_if=""
 prev_state=""
 prev_socket_present=false
 lan_restore_grace=0
@@ -76,6 +81,9 @@ last_xray_host_sync=0
 xray_ts_if_cached=""
 xray_ts_state_cached=""
 xray_exit_id_cached=""
+xray_primary_routes_cached=""
+xray_route_all_cached=""
+xray_exit_allow_lan_cached=""
 xray_unreadable_ticks=0
 xray_reinstall_streak=0
 xray_now=0
@@ -237,6 +245,221 @@ restore_physical_lan_route() {
   fi
   return 1
 }
+# Normalize a valid IPv4 CIDR to its network base address, e.g.
+# 192.168.1.145/24 -> 192.168.1.0/24. Returns non-zero for anything else.
+ipv4_cidr_canonical() {
+  local cidr="${1:-}"
+  [ -n "$cidr" ] || return 1
+  awk -v cidr="$cidr" '
+    function ipstr(n) {
+      return sprintf("%d.%d.%d.%d", int(n / 16777216) % 256, int(n / 65536) % 256, int(n / 256) % 256, n % 256)
+    }
+    BEGIN {
+      if (cidr !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit 1
+      split(cidr, parts, "/")
+      if (parts[2] !~ /^[0-9]+$/ || length(parts[2]) > 2) exit 1
+      prefix = parts[2] + 0
+      if (prefix < 0 || prefix > 32) exit 1
+      if (split(parts[1], o, ".") != 4) exit 1
+      for (i = 1; i <= 4; i++) {
+        if (o[i] !~ /^[0-9]+$/ || length(o[i]) > 3 || o[i] + 0 > 255) exit 1
+      }
+      ipnum = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+      size = 2 ^ (32 - prefix)
+      net = int(ipnum / size) * size
+      printf "%s/%d\n", ipstr(net), prefix
+    }
+  '
+}
+
+# Pure IPv4 CIDR splitter: print the two halves at prefix+1, normalized to
+# their network base addresses. Accepts prefixes 1..31 only.
+cidr_split_halves() {
+  local cidr="${1:-}"
+  [ -n "$cidr" ] || return 1
+  awk -v cidr="$cidr" '
+    function ipstr(n) {
+      return sprintf("%d.%d.%d.%d", int(n / 16777216) % 256, int(n / 65536) % 256, int(n / 256) % 256, n % 256)
+    }
+    BEGIN {
+      if (cidr !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit 1
+      split(cidr, parts, "/")
+      if (parts[2] !~ /^[0-9]+$/ || length(parts[2]) > 2) exit 1
+      prefix = parts[2] + 0
+      if (prefix < 1 || prefix > 31) exit 1
+      if (split(parts[1], o, ".") != 4) exit 1
+      for (i = 1; i <= 4; i++) {
+        if (o[i] !~ /^[0-9]+$/ || length(o[i]) > 3 || o[i] + 0 > 255) exit 1
+      }
+      ipnum = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+      size = 2 ^ (32 - prefix)
+      net = int(ipnum / size) * size
+      halfsize = 2 ^ (31 - prefix)
+      printf "%s/%d\n%s/%d\n", ipstr(net), prefix + 1, ipstr(net + halfsize), prefix + 1
+    }
+  '
+}
+
+# Interface currently owning an arbitrary IPv4 CIDR route, or empty.
+route_cidr_if() {
+  local cidr="${1:-}" dests
+  [ -n "$cidr" ] || return 1
+  if ! dests="$(cidr_route_destinations "$cidr")"; then return 1; fi
+  dests="$(printf '%s\n' "$dests" | tr '\n' ' ')"
+  netstat_inet | awk -v dests="$dests" '
+    BEGIN {
+      n = split(dests, a, " ")
+      for (i = 1; i <= n; i++) if (a[i] != "") ok[a[i]] = 1
+    }
+    ($1 in ok) && $4 != "" { print $4; found = 1; exit }
+    END { exit !found }
+  '
+}
+
+# True when the exact host route (ip or ip/32) exists on iface.
+host_route_on_if() {
+  local ip="${1:-}" iface="${2:-}"
+  [ -n "$ip" ] && [ -n "$iface" ] || return 1
+  netstat_inet | awk -v ip="$ip" -v iface="$iface" '
+    ($1 == ip || $1 == ip "/32") && $4 == iface { found = 1; exit }
+    END { exit !found }
+  '
+}
+
+# Extract unique-ish IPv4 CIDRs advertised as PrimaryRoutes by online peers
+# from a `tailscale status --json` payload on stdin.
+status_primary_routes_ipv4() {
+  local json keys key online count i route canonical
+  json="$(cat)"
+  [ -n "$json" ] || return 0
+  keys="$(printf '%s' "$json" | /usr/bin/plutil -extract Peer raw -o - - 2>/dev/null || true)"
+  [ -n "$keys" ] || return 0
+  for key in $keys; do
+    online="$(printf '%s' "$json" | /usr/bin/plutil -extract "Peer.$key.Online" raw -o - - 2>/dev/null || true)"
+    [ "$online" = "true" ] || continue
+    count="$(printf '%s' "$json" | /usr/bin/plutil -extract "Peer.$key.PrimaryRoutes" raw -o - - 2>/dev/null || true)"
+    case "$count" in ''|*[!0-9]*) continue ;; esac
+    i=0
+    while [ "$i" -lt "$count" ]; do
+      route="$(printf '%s' "$json" | /usr/bin/plutil -extract "Peer.$key.PrimaryRoutes.$i" raw -o - - 2>/dev/null || true)"
+      canonical="$(ipv4_cidr_canonical "$route" 2>/dev/null || true)"
+      if [ -n "$canonical" ]; then
+        printf '%s\n' "$canonical"
+      fi
+      i=$((i + 1))
+    done
+  done
+}
+
+cleanup_colliding_subnet_routes() {
+  local half cur_if
+  for half in $owned_subnet_routes; do
+    cur_if="$(route_cidr_if "$half" || true)"
+    if [ -n "$owned_subnet_if" ] && [ "$cur_if" = "$owned_subnet_if" ]; then
+      route_cmd delete -net "$half" -interface "$owned_subnet_if" >/dev/null 2>&1 \
+        || route_cmd delete -net "$half" >/dev/null 2>&1 || true
+      log "removed colliding subnet split $half via $owned_subnet_if"
+    fi
+  done
+  if [ -n "$owned_subnet_gw_route" ]; then
+    if [ -n "$owned_subnet_gw_if" ] && host_route_on_if "$owned_subnet_gw_route" "$owned_subnet_gw_if"; then
+      if route_cmd delete -host "$owned_subnet_gw_route" >/dev/null 2>&1 \
+        || route_cmd delete -host "$owned_subnet_gw_route" -interface "$owned_subnet_gw_if" >/dev/null 2>&1 \
+        || route_cmd delete -net "$owned_subnet_gw_route/32" >/dev/null 2>&1; then
+        log "removed watchdog-added gateway route $owned_subnet_gw_route/32 on $owned_subnet_gw_if"
+      fi
+    fi
+  fi
+  owned_subnet_routes=""
+  owned_subnet_if=""
+  owned_subnet_cidr=""
+  owned_subnet_gw_route=""
+  owned_subnet_gw_if=""
+}
+
+# When a subnet router advertises the same IPv4 subnet as the local physical
+# LAN, tailscaled cannot replace the physical /24 route with its utun route.
+# Install the two /25 halves via the Tailscale utun while pinning the local
+# gateway /32 route on the physical uplink (so underlay + gateway stay alive).
+# The physical /24 route is never deleted; removing the halves restores normal
+# LAN routing immediately.
+sync_colliding_subnet_routes() {
+  local ts_if="${1:-}" primary_routes="${2:-}" route_all="${3:-false}" exit_allow_lan="${4:-false}" state="${5:-}"
+  local is_utun=false eligible=false subnet_match=false canonical_subnet="" r canonical_r
+  local halves half cur_if
+
+  canonical_subnet="$(ipv4_cidr_canonical "${saved_uplink_subnet:-}" || true)"
+  if [ -n "$owned_subnet_routes" ] || [ -n "$owned_subnet_gw_route" ] || [ -n "$owned_subnet_if" ]; then
+    if [ "$state" != "Running" ] || [ "$route_all" != "true" ] || [ "$exit_allow_lan" != "false" ] || \
+       { [ -n "$ts_if" ] && [ -n "$owned_subnet_if" ] && [ "$owned_subnet_if" != "$ts_if" ]; } || \
+       { [ -n "$owned_subnet_cidr" ] && [ "$owned_subnet_cidr" != "$canonical_subnet" ]; }; then
+      cleanup_colliding_subnet_routes
+    fi
+  fi
+
+  case "$ts_if" in utun*) is_utun=true ;; esac
+  if [ "$state" = "Running" ] && [ "$route_all" = "true" ] && [ "$exit_allow_lan" = "false" ] && \
+     $is_utun && [ -n "$ts_if" ] && [ -n "$saved_uplink_if" ] && [ -n "$saved_uplink_gw" ] && \
+     [ -n "$saved_uplink_subnet" ] && iface_has_ipv4 "$ts_if" && iface_has_ipv4 "$saved_uplink_if"; then
+    if [ -n "$canonical_subnet" ]; then
+      for r in $primary_routes; do
+        canonical_r="$(ipv4_cidr_canonical "$r" || true)"
+        if [ -n "$canonical_r" ] && [ "$canonical_r" = "$canonical_subnet" ]; then
+          subnet_match=true
+          break
+        fi
+      done
+    fi
+    if $subnet_match && cidr_split_halves "$canonical_subnet" >/dev/null 2>&1; then
+      eligible=true
+    fi
+  fi
+
+  if ! $eligible; then
+    cleanup_colliding_subnet_routes
+    return 0
+  fi
+
+  # Gateway safety guard: never install the /25 halves unless the physical
+  # gateway has a /32 host route on the physical uplink (add one if missing and
+  # remember that we own it so we can remove only our own /32 on cleanup).
+  if ! host_route_on_if "$saved_uplink_gw" "$saved_uplink_if"; then
+    route_cmd add -host "$saved_uplink_gw" -interface "$saved_uplink_if" >/dev/null 2>&1 || true
+    if ! host_route_on_if "$saved_uplink_gw" "$saved_uplink_if"; then
+      log "colliding subnet split aborted: gateway $saved_uplink_gw is not pinned on $saved_uplink_if"
+      cleanup_colliding_subnet_routes
+      return 1
+    fi
+    owned_subnet_gw_route="$saved_uplink_gw"
+    owned_subnet_gw_if="$saved_uplink_if"
+    log "pinned local gateway $saved_uplink_gw/32 on $saved_uplink_if for colliding subnet split"
+  fi
+
+  owned_subnet_if="$ts_if"
+  owned_subnet_cidr="$canonical_subnet"
+  halves="$(cidr_split_halves "$canonical_subnet")" || { cleanup_colliding_subnet_routes; return 1; }
+  for half in $halves; do
+    cur_if="$(route_cidr_if "$half" || true)"
+    if [ "$cur_if" = "$ts_if" ]; then
+      case " $owned_subnet_routes " in
+        *" $half "*) ;;
+        *) owned_subnet_routes="$owned_subnet_routes $half" ;;
+      esac
+    elif [ -z "$cur_if" ]; then
+      if route_cmd add -net "$half" -interface "$ts_if" >/dev/null 2>&1; then
+        if [ "$(route_cidr_if "$half" || true)" = "$ts_if" ]; then
+          case " $owned_subnet_routes " in
+            *" $half "*) ;;
+            *) owned_subnet_routes="$owned_subnet_routes $half" ;;
+          esac
+          log "installed colliding subnet split $half via $ts_if (gateway $saved_uplink_gw pinned on $saved_uplink_if)"
+        fi
+      fi
+    fi
+  done
+  return 0
+}
+
 physical_default_info() {
   /usr/sbin/netstat -rn -f inet | awk '
     $1 == "default" && $4 !~ /^utun/ && $2 ~ /^[0-9.]+$/ {
@@ -779,7 +1002,10 @@ restore_conflicting_client_routes() {
 }
 
 cleanup_xray_routes() {
-  local had_default="" prefix half ip
+  local keep_colliding="${1:-}" had_default="" prefix half ip
+  if [ "$keep_colliding" != "--keep-colliding-subnet" ]; then
+    cleanup_colliding_subnet_routes
+  fi
   rm -f "$XRAY_MARKER_FILE" 2>/dev/null || true
   for prefix in $owned_xray_redirected; do
     if [ -n "$owned_xray_redirected_if" ] && [ "$(prefix_route_if "$prefix" || true)" = "$owned_xray_redirected_if" ]; then
@@ -840,6 +1066,7 @@ cleanup_xray_routes() {
 cleanup() {
   cleanup_legacy
   cleanup_xray_routes
+  cleanup_colliding_subnet_routes
 }
 
 demote_physical_unscoped_default() {
@@ -1043,7 +1270,7 @@ restore_xray_prefixes() {
 run_xray_tick() {
   local now="$1"
   xray_now="$now"
-  local status st eid self_ip iface
+  local status st eid self_ip iface prefs
   xray_tun="$(detect_xray_tun || true)"
   detect_client_tuns_xray || true
   remove_conflicting_tun_routes
@@ -1083,6 +1310,10 @@ run_xray_tick() {
         xray_ts_state_cached="$st"
         xray_exit_id_cached="$eid"
         xray_ts_if_cached=""
+        xray_primary_routes_cached="$(printf '%s' "$status" | status_primary_routes_ipv4 || true)"
+        prefs=$(run_with_timeout 2 "$TS" --socket="$SOCKET" debug prefs 2>/dev/null || true)
+        xray_route_all_cached=$(printf '%s' "$prefs" | field RouteAll || true)
+        xray_exit_allow_lan_cached=$(printf '%s' "$prefs" | field ExitNodeAllowLANAccess || true)
         if [ -n "$self_ip" ]; then
           for iface in $(/sbin/ifconfig -l); do
             case "$iface" in utun*)
@@ -1104,12 +1335,18 @@ run_xray_tick() {
     xray_ts_if_cached=""
     xray_ts_state_cached=""
     xray_exit_id_cached=""
+    xray_primary_routes_cached=""
+    xray_route_all_cached=""
+    xray_exit_allow_lan_cached=""
     xray_unreadable_ticks=0
   fi
   if [ "$xray_unreadable_ticks" -ge 2 ]; then
     xray_ts_if_cached=""
     xray_ts_state_cached=""
     xray_exit_id_cached=""
+    xray_primary_routes_cached=""
+    xray_route_all_cached=""
+    xray_exit_allow_lan_cached=""
   fi
 
   local ts_running=false use_exit=false
@@ -1136,6 +1373,9 @@ run_xray_tick() {
     fi
     ensure_xray_tailnet_routes "$xray_ts_if_cached"
   fi
+
+  sync_colliding_subnet_routes "$xray_ts_if_cached" "$xray_primary_routes_cached" \
+    "$xray_route_all_cached" "$xray_exit_allow_lan_cached" "$xray_ts_state_cached" || true
 
   if $exit_dns_installed; then remove_exit_dns; fi
   # Use the current time, not the tick-start timestamp: slow endpoint/DNS
@@ -1255,6 +1495,9 @@ EOF
       xray_ts_if_cached=""
       xray_ts_state_cached=""
       xray_exit_id_cached=""
+      xray_primary_routes_cached=""
+      xray_route_all_cached=""
+      xray_exit_allow_lan_cached=""
       xray_was_active=true
     fi
     if [ "$now" -lt "$hold_until" ]; then
@@ -1278,6 +1521,9 @@ EOF
     xray_ts_if_cached=""
     xray_ts_state_cached=""
     xray_exit_id_cached=""
+    xray_primary_routes_cached=""
+    xray_route_all_cached=""
+    xray_exit_allow_lan_cached=""
     xray_unreadable_ticks=0
     unreadable_ticks=0
     missing_default_ticks=0
@@ -1302,7 +1548,8 @@ EOF
   # When tailscaled is not running (e.g. Tailbar was quit), stay completely out
   # of the way so Happ/INCY routes are never touched.
   if [ ! -S "$SOCKET" ]; then
-    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; then
+    if [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || \
+       [ -n "$owned_subnet_routes" ] || [ -n "$owned_subnet_if" ] || [ -n "$owned_subnet_gw_route" ] || $exit_dns_installed; then
       cleanup
       restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
       lan_restore_grace=3
@@ -1319,12 +1566,17 @@ EOF
   state=$(printf '%s' "$status" | field BackendState || true)
   exit_id=$(printf '%s' "$status" | field ExitNodeStatus.ID || true)
   self_ip=$(printf '%s' "$status" | field Self.TailscaleIPs.0 || true)
+  primary_routes="$(printf '%s' "$status" | status_primary_routes_ipv4 || true)"
+  prefs=$(run_with_timeout 2 "$TS" --socket="$SOCKET" debug prefs 2>/dev/null || true)
+  route_all=$(printf '%s' "$prefs" | field RouteAll || true)
+  exit_allow_lan=$(printf '%s' "$prefs" | field ExitNodeAllowLANAccess || true)
 
   if [ -z "$state" ]; then
     unreadable_ticks=$((unreadable_ticks + 1))
     # One unreadable tick can happen during a transient socket hiccup; two in a
     # row means tailscaled is gone or wedged — drop /1 routes to avoid blackhole.
-    if [ "$unreadable_ticks" -ge 2 ] && { [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || $exit_dns_installed; }; then
+    if [ "$unreadable_ticks" -ge 2 ] && { [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || \
+       [ -n "$owned_subnet_routes" ] || [ -n "$owned_subnet_if" ] || [ -n "$owned_subnet_gw_route" ] || $exit_dns_installed; }; then
       log "tailscaled unreachable for $unreadable_ticks ticks; cleaning up split routes and exit DNS"
       cleanup
       restore_physical_lan_route "$saved_uplink_subnet" "$saved_uplink_if" || true
@@ -1531,7 +1783,14 @@ EOF
        [ -n "$owned_xray_scoped_default_if" ] || [ -n "$owned_xray_scoped_physical_if" ]; then
       had_cleanup_work=true
     fi
-    cleanup
+    if [ "$state" = "Running" ]; then
+      # Preserve colliding-subnet split routes while Tailscale stays connected;
+      # sync_colliding_subnet_routes reconciles them at the end of this tick.
+      cleanup_legacy
+      cleanup_xray_routes --keep-colliding-subnet
+    else
+      cleanup
+    fi
     reinstall_streak=0
     # Clearing an exit node in Homebrew tailscaled can immediately wipe en0's
     # default route (tailscale#21395). Restore it right away on teardown.
@@ -1546,8 +1805,13 @@ EOF
     fi
   fi
 
+  if [ "$now" -ge "$hold_until" ]; then
+    sync_colliding_subnet_routes "$ts_if" "$primary_routes" "$route_all" "$exit_allow_lan" "$state" || true
+  fi
+
   if [ "$state" = "Running" ] || [ "$state" = "Starting" ] || \
-     [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ]; then
+     [ -n "$owned_routes" ] || [ -n "$owned_happ_routes" ] || [ -n "$owned_host_routes" ] || \
+     [ -n "$owned_subnet_routes" ]; then
     sleep 1
   else
     sleep 3

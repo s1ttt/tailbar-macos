@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.12.1 — split-prefix routing for colliding Tailscale subnet routes (2026-12-21)
+
+- **Automatic split-prefix routing for colliding subnet routes:** when an
+  online Tailscale subnet router advertises a subnet overlapping the Mac's
+  local LAN subnet and `--accept-routes` (`RouteAll`) is enabled with
+  `Allow local network access` disabled, `sync_colliding_subnet_routes` splits
+  the subnet into its two half-prefix routes (for example
+  `192.168.1.0/25` + `192.168.1.128/25`) via the Tailscale `utun` while
+  pinning the local gateway `/32` on the physical uplink. A gateway safety
+  guard aborts the split if the gateway cannot be pinned, and the physical LAN
+  route is never deleted.
+- **Automatic cleanup:** `cleanup_colliding_subnet_routes` removes the split
+  halves and any watchdog-owned gateway `/32` on Tailscale disconnect, Tailbar
+  quit, enabling `Allow local network access`, disabling `--accept-routes`, or
+  when the local subnet or Tailscale interface changes, preserving the local
+  LAN route. Pre-existing gateway `/32` routes are left intact. Works in both
+  standard Tailscale mode and Xray TUN outer mode.
+- **Tests and docs:** `710` self-test checks and `121` watchdog routing checks
+  pass (`67` new split-route tests). Version `0.12.1` (build `22`).
+
 ## 0.12.0 — favorite Xray servers, subscription controls, Dock dot and helper socket fix (2026-12-21)
 
 - **Favorite Xray configs:** star any server to pin it in a top `Favorites`
