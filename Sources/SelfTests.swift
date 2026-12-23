@@ -221,6 +221,12 @@ func runInterfaceSelfTests() {
           "noInternet without broken routes/DNS is warning-only")
     check(autoRepairAction(for: [.exitNodeUnreachable], clientTunnelActive: true) == .reconnectTailscale,
           "unreachable exit node reconnects Tailscale without toggling Wi-Fi")
+    check(classifyFailedInternetProbe(tailscaleState: "Running", exitNodeTarget: "100.64.0.2") == .exitNodeUnreachable,
+          "failed internet probe with Running Tailscale and an exit node is exitNodeUnreachable even if DISCO answered")
+    check(classifyFailedInternetProbe(tailscaleState: "Running", exitNodeTarget: nil) == .noInternet,
+          "failed internet probe without an exit node stays warning-only noInternet")
+    check(classifyFailedInternetProbe(tailscaleState: "Stopped", exitNodeTarget: "100.64.0.2") == .noInternet,
+          "failed internet probe while Tailscale is stopped is noInternet regardless of saved exit node")
     check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: true) == .none,
           "automatic Wi-Fi restart does not fire while a Happ/INCY tunnel is active")
     check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: false) == .repairNetwork,
@@ -263,8 +269,50 @@ func runInterfaceSelfTests() {
     let helperError = helperPresentation(for: .error("query failed"))
     check(helperError.title == "Error" && helperError.detail.contains("query failed"),
           "helper error state preserves the diagnostic message")
+    let helperOutdated = helperPresentation(for: .outdated)
+    check(helperOutdated.title == "Update required" && helperOutdated.action == .copyInstallCommand &&
+          helperOutdated.detail.contains(tailbarHelperInstallCommand) && helperOutdated.detail.contains("DMG"),
+          "outdated helper state explains DMG updates and offers the exact install command")
     check(helperActionTitle(.openLoginItems) == "Open Login Items & Extensions",
           "helper action button title is stable")
+    check(helperActionTitle(.copyInstallCommand) == "Copy Update Command",
+          "outdated helper action button copies the update command")
+    let helperFixtureRoot = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("tailbar-helper-match-\(UUID().uuidString)")
+    let helperFixtureBundle = helperFixtureRoot.appendingPathComponent("Tailbar.app")
+    let helperFixtureInstalled = helperFixtureRoot.appendingPathComponent("installed")
+    let fixtureFiles = FileManager.default
+    do {
+        let bundleHelperDir = helperFixtureBundle.appendingPathComponent("Contents/Library/HelperTools")
+        let bundleWatchdogDir = helperFixtureBundle.appendingPathComponent("Contents/Resources/Helper")
+        let installedWatchdogDir = helperFixtureInstalled.appendingPathComponent("Resources")
+        try fixtureFiles.createDirectory(at: bundleHelperDir, withIntermediateDirectories: true)
+        try fixtureFiles.createDirectory(at: bundleWatchdogDir, withIntermediateDirectories: true)
+        try fixtureFiles.createDirectory(at: installedWatchdogDir, withIntermediateDirectories: true)
+        try Data("helper-v1".utf8).write(to: bundleHelperDir.appendingPathComponent("TailbarHelper"))
+        try Data("watchdog-v1".utf8).write(to: bundleWatchdogDir.appendingPathComponent("tailscale-watchdog.sh"))
+        try Data("helper-v1".utf8).write(to: helperFixtureInstalled.appendingPathComponent("TailbarHelper"))
+        try Data("watchdog-v1".utf8).write(to: installedWatchdogDir.appendingPathComponent("tailscale-watchdog.sh"))
+        check(installedHelperMatchesBundle(bundlePath: helperFixtureBundle.path,
+                                           installedPath: helperFixtureInstalled.path),
+              "installed helper matches bundle when both files are identical")
+        try Data("watchdog-v2".utf8).write(to: installedWatchdogDir.appendingPathComponent("tailscale-watchdog.sh"))
+        check(!installedHelperMatchesBundle(bundlePath: helperFixtureBundle.path,
+                                            installedPath: helperFixtureInstalled.path),
+              "changed installed watchdog marks the helper outdated")
+        try Data("watchdog-v1".utf8).write(to: installedWatchdogDir.appendingPathComponent("tailscale-watchdog.sh"))
+        try Data("helper-v2".utf8).write(to: helperFixtureInstalled.appendingPathComponent("TailbarHelper"))
+        check(!installedHelperMatchesBundle(bundlePath: helperFixtureBundle.path,
+                                            installedPath: helperFixtureInstalled.path),
+              "changed installed helper binary marks the helper outdated")
+        try fixtureFiles.removeItem(at: helperFixtureInstalled.appendingPathComponent("TailbarHelper"))
+        check(!installedHelperMatchesBundle(bundlePath: helperFixtureBundle.path,
+                                            installedPath: helperFixtureInstalled.path),
+              "missing installed helper binary does not match the bundle")
+    } catch {
+        check(false, "helper match fixtures: \(error)")
+    }
+    try? fixtureFiles.removeItem(at: helperFixtureRoot)
     check(direct.modeLine == "Auto · no local proxy", "direct mode copy is English")
     check(ClientTransportStatus().clientLine == "Checking INCY / Happ…", "unchecked transport copy is English")
     check(ClientTransportStatus().modeLine == "Choosing connection automatically", "unchecked mode copy is English")
@@ -308,7 +356,8 @@ func runInterfaceSelfTests() {
           "running client without proxy is a warning tone in diagnostics")
     check(diagnosticsTransportTone(ClientTransportStatus(proxyPort: 10808, checked: true)) == .ok,
           "available local proxy is ok in diagnostics")
-    check(diagnosticsHelperTone(.enabled) == .ok && diagnosticsHelperTone(.notRunning) == .warning &&
+    check(diagnosticsHelperTone(.enabled) == .ok && diagnosticsHelperTone(.outdated) == .warning &&
+          diagnosticsHelperTone(.notRunning) == .warning &&
           diagnosticsHelperTone(.notInstalled) == .neutral && diagnosticsHelperTone(.error("x")) == .error,
           "helper diagnostics tone maps every registration state")
     check(diagnosticsHealthTone(warnings: []) == .ok && diagnosticsHealthTone(warnings: ["w"]) == .warning,

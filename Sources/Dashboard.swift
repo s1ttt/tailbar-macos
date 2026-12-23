@@ -120,6 +120,7 @@ final class DashboardModel: ObservableObject {
     var onCheckAppUpdate: (() -> Void)?
     var onInstallAppUpdate: (() -> Void)?
     var onOpenLoginItems: (() -> Void)?
+    var onCopyHelperInstallCommand: (() -> Void)?
     var onXrayToggle: (() -> Void)?
     var onXraySelectConfig: ((String) -> Void)?
     var onXrayAddSubscription: ((String, String, TimeInterval) -> Void)?
@@ -892,6 +893,7 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onCheckAppUpdate: (() -> Void)? { didSet { model.onCheckAppUpdate = onCheckAppUpdate } }
     var onInstallAppUpdate: (() -> Void)? { didSet { model.onInstallAppUpdate = onInstallAppUpdate } }
     var onOpenLoginItems: (() -> Void)? { didSet { model.onOpenLoginItems = onOpenLoginItems } }
+    var onCopyHelperInstallCommand: (() -> Void)? { didSet { model.onCopyHelperInstallCommand = onCopyHelperInstallCommand } }
     var onXrayToggle: (() -> Void)? { didSet { model.onXrayToggle = onXrayToggle } }
     var onXraySelectConfig: ((String) -> Void)? { didSet { model.onXraySelectConfig = onXraySelectConfig } }
     var onXrayAddSubscription: ((String, String, TimeInterval) -> Void)? { didSet { model.onXrayAddSubscription = onXrayAddSubscription } }

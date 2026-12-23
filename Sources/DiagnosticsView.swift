@@ -27,6 +27,7 @@ func diagnosticsTransportTone(_ transport: ClientTransportStatus) -> Diagnostics
 func diagnosticsHelperTone(_ state: HelperRegistrationState) -> DiagnosticsStatusTone {
     switch state {
     case .enabled: return .ok
+    case .outdated: return .warning
     case .notRunning: return .warning
     case .notInstalled: return .neutral
     case .error: return .error
@@ -144,8 +145,13 @@ struct DiagnosticsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let action = model.helper.action {
-                Button(helperActionTitle(action)) { model.onOpenLoginItems?() }
-                    .controlSize(.small)
+                Button(helperActionTitle(action)) {
+                    switch action {
+                    case .openLoginItems: model.onOpenLoginItems?()
+                    case .copyInstallCommand: model.onCopyHelperInstallCommand?()
+                    }
+                }
+                .controlSize(.small)
             }
             Text("One Tailbar helper LaunchDaemon (app.tailbar.helperd) replaces the old separate tailscaled-wrapper and route-watchdog LaunchDaemons.")
                 .font(.footnote)

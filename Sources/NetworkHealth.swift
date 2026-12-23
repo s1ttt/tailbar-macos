@@ -197,6 +197,16 @@ func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleSt
     return problems
 }
 
+/// Classifies a failed internet probe (both `captive.apple.com` attempts timed out)
+/// after routes and DNS looked sane. With Tailscale Running and an exit node
+/// active, the exit node's TCP/DNS path is considered wedged even when DISCO
+/// (`tailscale ping`) still answers, so reconnect Tailscale instead of warning
+/// only: the physical uplink is already proven up, and Wi-Fi is never bounced.
+func classifyFailedInternetProbe(tailscaleState: String?, exitNodeTarget: String?) -> NetworkProblem {
+    if tailscaleState == "Running", exitNodeTarget != nil { return .exitNodeUnreachable }
+    return .noInternet
+}
+
 /// Any HTTP answer, a captive portal included, proves the path works; only a
 /// timeout or connection failure counts. macOS probes the same URL itself.
 func internetAnswers() -> Bool {
@@ -258,8 +268,8 @@ extension AppDelegate {
         }
         if probe, !localBroken, !internetAnswers(), !internetAnswers() {
             let target = status?.backendState == "Running" ? exitNodeTarget(of: status) : nil
-            let stuckExit = target != nil && !exitNodeAnswers(target)
-            report.problems.append(stuckExit ? NetworkProblem.exitNodeUnreachable : NetworkProblem.noInternet)
+            report.problems.append(classifyFailedInternetProbe(tailscaleState: status?.backendState,
+                                                               exitNodeTarget: target))
         }
         return report
     }
