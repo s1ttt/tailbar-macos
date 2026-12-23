@@ -508,9 +508,14 @@ private struct UpdatesSettingsView: View {
                         .textSelection(.enabled)
                     Spacer(minLength: 8)
                     if let action = model.helper.action {
-                        Button(helperActionTitle(action)) { model.onOpenLoginItems?() }
-                            .controlSize(.small)
-                            .fixedSize()
+                        Button(helperActionTitle(action)) {
+                            switch action {
+                            case .openLoginItems: model.onOpenLoginItems?()
+                            case .copyInstallCommand: model.onCopyHelperInstallCommand?()
+                            }
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
                     }
                 }
                 PreferenceFootnote(model.helper.detail)

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.2 — wedged exit-node recovery after sleep and outdated helper detection (2026-12-23)
+
+- **Auto-recovery for wedged exit nodes after sleep:** when an exit node is
+  active and both HTTP probes fail while local routes and DNS look healthy,
+  `classifyFailedInternetProbe` now classifies the issue as
+  `.exitNodeUnreachable` and automatically reconnects Tailscale without
+  touching Wi-Fi, even when DISCO (`tailscale ping`) still responds.
+- **Faster recovery after short sleep and display sleep:** Tailbar observes
+  `screensDidWakeNotification`, resets auto-repair limits and probe throttling
+  on wake, and runs follow-up health probes at +8 s and +25 s (right after the
+  watchdog's 20 s wake hold).
+- **Outdated helper detection after manual DMG updates:** Tailbar compares the
+  bundled `TailbarHelper` and `tailscale-watchdog.sh` against
+  `/Library/PrivilegedHelperTools/app.tailbar.helper/` and shows an
+  `Update required` warning with a `Copy Update Command` button in Settings
+  and Diagnostics when they differ.
+- **Tests and docs:** `719` self-test checks and `121` watchdog routing checks
+  pass. Version `0.12.2` (build `23`).
+
 ## 0.12.1 — split-prefix routing for colliding Tailscale subnet routes (2026-12-21)
 
 - **Automatic split-prefix routing for colliding subnet routes:** when an

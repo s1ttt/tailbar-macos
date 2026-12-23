@@ -57,21 +57,21 @@ the helper is embedded in the app and installed by this script.
 ## In-app updates
 
 **Important one-time install from v0.10.2–v0.10.5:** older helpers cannot
-install v0.12.1 in-app. The v0.10.2/v0.10.3 helper rejects its freshly
+install v0.12.2 in-app. The v0.10.2/v0.10.3 helper rejects its freshly
 extracted `Tailbar.app` with `Downloaded Tailbar.app ... is not owned by root`
 (`ditto` kept the non-root CI uid stored in the release ZIP). The
 v0.10.4/v0.10.5 helper rejects the existing manual-install app bundle with
 `Existing Tailbar.app at /Applications/Tailbar.app is not owned by root
 (changes rolled back)`, because `install-release.sh`/`install.sh` create
 `/Applications/Tailbar.app` owned by the console user (only helper files and
-the plist are installed as root). Install v0.12.1 once manually with the
+the plist are installed as root). Install v0.12.2 once manually with the
 one-line `install-release.sh` command above (or `./install-release.sh
---version 0.12.1` / `./install.sh` from a source checkout). After that single
+--version 0.12.2` / `./install.sh` from a source checkout). After that single
 manual install, future in-app updates work normally from Settings for both
 user-owned (manual install) and root-owned (in-app update) app bundles. For
 v0.10.4/v0.10.5 only, an alternative is to run
 `sudo chown -R root:wheel /Applications/Tailbar.app` first so the old helper
-can install v0.12.1 in-app; the one-time manual v0.12.1 install is recommended.
+can install v0.12.2 in-app; the one-time manual v0.12.2 install is recommended.
 
 From v0.10.1 onward, open **Settings → Tailbar updates** in the app:
 
@@ -177,13 +177,13 @@ fresh install or recovery.
    is a **different client**. Avoid running both VPN connections at once while
    diagnosing routes.
 
-3. Download `Tailbar-v0.12.1-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
+3. Download `Tailbar-v0.12.2-macos-arm64.zip` and `SHA256SUMS.txt` (or `.zip.sha256`)
    from [Releases](https://github.com/s1ttt/tailbar-macos/releases).
    In Terminal, from the download directory:
 
    ```sh
-   shasum -a 256 -c Tailbar-v0.12.1-macos-arm64.zip.sha256
-   unzip Tailbar-v0.12.1-macos-arm64.zip
+   shasum -a 256 -c Tailbar-v0.12.2-macos-arm64.zip.sha256
+   unzip Tailbar-v0.12.2-macos-arm64.zip
    ```
 
 4. Run the one-line installer above, or from a source checkout run
@@ -215,7 +215,7 @@ and installs one LaunchDaemon (`app.tailbar.helperd`).
 
 ```sh
 ./build.sh
-./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 710 passing checks in v0.12.1
+./Tailbar.app/Contents/MacOS/Tailbar --self-test   # 719 passing checks in v0.12.2
 codesign --verify --deep --strict Tailbar.app
 ./install.sh
 ```

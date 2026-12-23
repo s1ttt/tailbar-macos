@@ -119,6 +119,7 @@ extension AppDelegate {
         controller.onCheckAppUpdate = { [weak self] in self?.checkAppUpdate() }
         controller.onInstallAppUpdate = { [weak self] in self?.installAppUpdate() }
         controller.onOpenLoginItems = { [weak self] in self?.openLoginItemsSettings() }
+        controller.onCopyHelperInstallCommand = { [weak self] in self?.copyHelperInstallCommand() }
         controller.onAccount = { [weak self] in
             self?.buildAccountMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         }

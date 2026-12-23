@@ -206,8 +206,38 @@ extension AppDelegate {
         // Full wakes only: a dark wake (Power Nap) leaves the snapshot pending.
         workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.recoverAfterWake()
+                guard let self = self else { return }
+                if self.pendingReconnect == nil {
+                    self.schedulePostWakeHealthProbe()
+                } else {
+                    self.recoverAfterWake()
+                }
             })
+        // Display sleep/wake can wedge an exit-node session even when
+        // prepareForSleep never took Tailscale down; probe as soon as the
+        // display is back instead of waiting for the 60 s probe throttle.
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self, self.pendingReconnect == nil else { return }
+                self.schedulePostWakeHealthProbe()
+            })
+    }
+
+    /// Arms fast post-wake health probes on the main thread. Resets the repair
+    /// cap and internet-probe throttle so a previous sleep cycle can never block
+    /// recovery after this wake. `checkNetworkHealth()` still guards against
+    /// concurrent checks and in-flight reconnects.
+    func schedulePostWakeHealthProbe(expectExitNode: Bool = false) {
+        guard !terminating else { return }
+        autoRepairAttempts = 0
+        repairGaveUpNotified = false
+        lastInternetProbe = .distantPast
+        scheduleHealthCheck(after: 8)
+        if expectExitNode || (currentStatus?.backendState == "Running" && exitNodeTarget(of: currentStatus) != nil) {
+            // The watchdog's 20 s wake-hold reinstalls /1 split routes around
+            // this point; probe again so a wedged exit node is caught promptly.
+            scheduleHealthCheck(after: 25)
+        }
     }
 
     func makeReconnectSnapshot() -> ReconnectSnapshot {
@@ -346,7 +376,7 @@ extension AppDelegate {
             self.notifyReconnectOutcome(result, snapshot: snapshot)
             self.refresh()
             // A reconnect can succeed while the network is still broken around it.
-            self.scheduleHealthCheck(after: 5)
+            self.schedulePostWakeHealthProbe(expectExitNode: snapshot.exitNodeTarget != nil)
         }
     }
 
