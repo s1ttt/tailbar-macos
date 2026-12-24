@@ -1,272 +1,124 @@
-# Tailbar для macOS
+<p align="center">
+  <img src="icon.png" alt="Tailbar" width="92">
+</p>
 
-Приложение в менюбаре для Tailscale с **встроенным Xray-клиентом**.
-Показывает устройства и состояние tailnet через отдельный Homebrew
-`tailscaled`, позволяет подключаться и выбирать exit node, а также запускает
-Xray-core как внешний TUN-туннель с подписками, списком серверов и ping через
-прокси. Кроме того, Tailbar сохраняет работоспособность сети после сна Mac,
-смены сети и перезапуска VPN-клиентов. Поддерживаются Apple Silicon и
-macOS 15+.
+<h1 align="center">Tailbar для macOS</h1>
 
-Приложение не содержит движок Tailscale, подписки, прокси-данные или ключи.
-Оно использует CLI и сокет `/var/run/tailscaled.socket` и встраивает
-неизменённый бинарник Xray-core v26.11.9 (MPL-2.0) с лицензией и geodata.
-Официальное приложение Tailscale — отдельный клиент; Tailbar им не управляет.
-Проект не связан с Tailscale, XTLS/Xray-core, INCY или Happ.
+<p align="center">
+  <strong>Нативное менюбар-приложение для Homebrew Tailscale со встроенным Xray-core TUN клиентом.</strong>
+</p>
 
-[English version](../README.md) · [Установка](INSTALL.md) ·
-[Архитектура Xray](XRAY.md) · [Сеть и ограничения](NETWORKING.md) ·
-[Changelog](../CHANGELOG.md)
+<p align="center">
+  <a href="https://github.com/s1ttt/tailbar-macos/releases/latest"><img src="https://img.shields.io/github/v/release/s1ttt/tailbar-macos?color=0a84ff&label=release" alt="Последний релиз"></a>
+  <a href="https://github.com/s1ttt/tailbar-macos/actions/workflows/build.yml"><img src="https://github.com/s1ttt/tailbar-macos/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon-informational" alt="macOS 15+ Apple Silicon">
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="BSD-3-Clause"></a>
+</p>
 
-## Что входит
+<p align="center">
+  <a href="../README.md">English</a> ·
+  <a href="INSTALL.md">Установка</a> ·
+  <a href="XRAY.md">Архитектура Xray</a> ·
+  <a href="NETWORKING.md">Сеть и ограничения</a> ·
+  <a href="../CHANGELOG.md">История изменений</a>
+</p>
 
-- **Значок в менюбаре** — нативная матрица 3×3 с классической буквой `T`,
-  подогнанная под официальный Tailscale. Включённый exit node добавляет
-  аккуратную стрелку `→` со скруглённым штрихом и вырезанным ореолом;
-  предупреждение — бейдж с восклицательным знаком; все подключения и
-  переключения сопровождаются 16-кадровой чёткой бинарной анимацией; все
-  точки тусклые — отключено.
-- **Окно с тремя колонками:** устройства Tailscale, поиск, exit node,
-  состояние аккаунта, раздел **Xray** (профили и подписки), настройки и
-  диагностика. Вкладка **Xray** использует спокойное тонированное выделение с
-  акцентной рамкой, кликабельный Ping (`⚡` / цветная плашка задержки),
-  двойной клик для подключения/переключения, нативное контекстное меню macOS
-  (`Connect`, `Ping`, `Favorite`, `Copy Share Link`, `Copy Endpoint`,
-  `Copy JSON Config`, `Remove`), сгруппированные карточки подписок с
-  двухстрочными заголовками и Ping Favorites, а также отдельную панель
-  деталей без дублирующих карточек подписок.
-- **Центр управления Xray в менюбаре:** компактные нативные заголовки
-  `Tailbar` и `Xray` с переключателями `38×20 pt`, высотой `34 pt`, на всю
-  ширину меню и обрезанными предупреждениями сети; подменю `Xray >` с
-  прямыми Favorites, подменю каждой подписки (`Update` / `Ping Subscription`),
-  `Ping Current` / `Ping Favorites` / `Ping All`, `Update All Subscriptions`,
-  `Import from Clipboard` и встроенными переключателями `Auto-connect Xray` /
-  `Send Device ID (HWID)`.
-- **Цветная верхняя левая точка:** статус встроенного Xray — зелёная при
-  работе, оранжевая при запуске, красная при ошибке; скрыта, когда Xray
-  выключен. Зелёная точка в **Dock** — постоянный идентификатор.
-- **Встроенный Xray-core v26.11.9:** VLESS (включая REALITY и Vision), VMess,
-  Trojan, Shadowsocks, Hysteria2, SOCKS5 и HTTP; транспорты TCP, WebSocket,
-  gRPC, HTTPUpgrade и XHTTP; маршрутизация `geoip:`/`geosite:` с
-  `geoip.dat`/`geosite.dat` рядом с бинарником. В режиме TUN Xray — внешний
-  туннель (Tailscale поверх него или exit node внутри). SOCKS5/HTTP proxy
-  inbound есть в конфигураторе, но отдельного режима системного прокси в UI
-  пока нет.
-- **Подписки и серверы:** несколько URL подписок (base64, список URI или Xray
-  JSON), метаданные `subscription-userinfo` (трафик/срок), заголовки
-  `Profile-Update-Interval` и `Profile-Title`, ручное и автообновление по
-  интервалу. Импорт share-URI, Xray JSON, файлов `.json`/`.txt` и вставка из
-  буфера; вставленный в поле импорта URL подписки создаёт подписку. Список
-  серверов с поиском и сортировкой (имя, протокол, подписка, ping).
-- **HWID:** тумблер **Send HWID** (по умолчанию выключен) отправляет стабильный
-  ID устройства как `X-HWID` и заголовки `X-Device-OS`, `X-Ver-OS`,
-  `X-Device-Model`. Включайте его вручную для панелей с HWID-лимитом устройств;
-  после изменения обновите подписку.
-- **Ping via Proxy GET:** каждый сервер проверяется через собственный временный
-  outbound Xray двумя HTTP GET по keepalive-соединению, засчитывается лучший
-  результат. URL теста и конкурентность настраиваются (по умолчанию 10
-  серверов одновременно, 1–50); успех только HTTP 2xx, редиректы не
-  выполняются. Пакет можно отменить.
-- **Xray TUN + Tailscale:** публичный интернет идёт через Xray TUN, tailnet и
-  MagicDNS остаются на Tailscale utun; exit node Tailscale работает внутри
-  Xray TUN через scoped-маршруты без петли. Fail-closed pf anchor
-  `com.apple/tailbar-xray-failclosed` блокирует прямой физический выход, пока
-  Xray включён (кроме loopback, LAN/DHCP, системного DNS и адреса прокси), в
-  том числе при старте, падении или перезапуске Xray. Маршруты, маркеры и DNS
-  очищаются при остановке/выходе/пробуждении; watchdog устойчив к
-  появлению/исчезновению Xray TUN.
-- **Один root-helper и watchdog маршрутов/DNS:** установщик ставит единственный
-  LaunchDaemon `app.tailbar.helperd` (вместо старых двух shell-демонов). Он
-  запускает проверенные wrapper и watchdog как дочерние процессы и управляет
-  Xray через root-owned Unix-сокет. В **System Settings → General → Login
-  Items & Extensions → Allow in Background** появляется один фоновый элемент.
-- **Обновление из приложения:** в **Settings → Tailbar updates** доступны
-  **Check for updates**, **Update to vX.Y.Z** и **Release notes**. Встроенный
-  root-helper скачивает официальный релиз с GitHub (ZIP до 200 МБ) вместе с
-  `.sha256` (до 1 МБ), проверяет контрольную сумму, целостность
-  `codesign --verify --deep --strict`, ожидаемые идентификаторы и plist,
-  после распаковки `ditto` нормализует владение извлечённого дерева к
-  `root:wheel` (symlink/special-файлы отклоняются до изменения владения,
-  содержимое и executable-биты сохраняются), устанавливает `Tailbar.app` и все
-  встроенные helper-файлы, перезапускает helper и приложение — без терминала,
-  ручного unzip и запроса `sudo`.
-  Установка журналируется: ошибки и прерванные фазы откатываются из бэкапов
-  (ошибки отката показываются, бэкапы остаются для ручного восстановления).
-  Предыдущее приложение сохраняется как
-  `/Applications/Tailbar.app.backup-update-<timestamp>-<shortid>`; хранятся
-  только два последних in-app бэкапа `backup-update-*`, бэкапы установщика
-  (`Tailbar.app.backup-<timestamp>`) не трогаются. После запуска/обновления
-  приложение подхватывает уже идущее обновление и повторяет Xray Auto-connect,
-  когда helper снова доступен; ручное выключение сбрасывает этот повтор. Если
-  содержимое LaunchDaemon plist изменилось, его применяет временная launchd-
-  задача; если нет — используется обычный перезапуск helper. Перед
-  перезапуском после обновления приложение закрывает sheet Settings/Diagnostics
-  и attached sheet, затем отдельный watcher ждёт реального выхода старого PID
-  (`kill -0` до 10 с с шагом 0.1 с; через 3 с — SIGTERM, через 5 с — SIGKILL)
-  и только потом открывает новое приложение. На старте helper также
-  восстанавливает зависший старый процесс, если `.installed` совпадает с
-  текущим бандлом: завершает только stale-процесс (запущен до установки или из
-  другого/backup-пути, не helper/xray/свои процессы) и открывает новое
-  приложение в GUI-сессии console user через `launchctl asuser`, не дублируя
-  уже запущенный экземпляр. Устаревший `.failed`-статус с target не новее
-  установленной версии helper сбрасывает в `.idle` при старте (с durable
-  записью в `status.json`), а приложение такой статус игнорирует; свежие ошибки
-  для более новой target по-прежнему показываются. Существующий
-  `/Applications/Tailbar.app` после ручной установки может принадлежать
-  пользователю, но обязан быть реальным каталогом (не symlink) по ожидаемому
-  пути; проверки extracted/staged/helper остаются строго root-only. Логика
-  покрыта 757 self-тестами.
-  **Важно о подписи:** проверка `codesign` в апдейтере — это целостность и
-  ожидаемые идентификаторы, а не аутентификация издателя Apple. Для ad-hoc
-  релизов доверие основано на закреплённом GitHub-репозитории
-  (`s1ttt/tailbar-macos`) по HTTPS и SHA-256 из релиза; аутентификация издателя
-  требует подписи Developer ID и нотариализации.
-- **Сон и пробуждение Mac** (включено по умолчанию): перед сном выполняется
-  `tailscale down`; после пробуждения Tailbar ждёт Wi-Fi/Ethernet и
-  (если активен) Xray TUN, затем возвращает `tailscale up` с тем же exit node.
-  Ручное подключение отменяет автоматическое. Тот же цикл — **Reconnect
-  Tailscale** в меню и настройках.
-- **Защита от «Wi-Fi есть, интернета нет»** (включено по умолчанию): проверяет
-  маршруты, DNS, `captive.apple.com` и ping exit node; чинит остановкой
-  Tailscale, перезапуском Wi-Fi и возвратом Tailscale (не более двух попыток).
-  **Repair Network** запускает ремонт вручную. При активном Xray TUN Wi-Fi не
-  перезапускается, сам TUN считается клиентским туннелем.
-- Прямое подключение Tailscale: встроенный фоновый helper запускает
-  `tailscaled` напрямую, без внешнего локального прокси; встроенный Xray TUN
-  остаётся опциональным внешним туннелем.
-
-**Ограничения v0.13.0:** TUIC не поддерживается; импорт Clash YAML и
-sing-box JSON не поддерживается (только share-URI и Xray JSON); в UI Xray
-работает в режиме TUN, системного прокси пока нет; для импортированных raw
-Xray JSON конфигов ping работает только если удаётся извлечь один proxy-outbound.
-Перенаправление exit-node для Xray и старый route-helper
-IPv4-ориентированы; pf anchor опирается на стандартный wildcard
-`anchor "com.apple/*"` в `/etc/pf.conf`. Подробности — в [XRAY.md](XRAY.md) и
-[NETWORKING.md](NETWORKING.md).
+---
 
 ## Быстрая установка
 
-Нужны **Apple Silicon** и **macOS 15+**, а также Homebrew `tailscale`.
-
-### В одну команду из GitHub Releases (рекомендуется)
-
-Установка или обновление `Tailbar.app` (и Homebrew `tailscale`, если его нет).
-Для единственного root-helper `app.tailbar.helperd` нужен **`sudo`** один раз;
-в `/Library/PrivilegedHelperTools/app.tailbar.helper/` копируются
-`TailbarHelper`, `xray`, geodata и два shell-скрипта. Старые два LaunchDaemon
-удаляются автоматически. Флаг `--with-services` оставлен только для
-совместимости. Настройки, состояние Tailscale, exit node и Xray-профили с
-подписками при обновлении сохраняются. Начиная с v0.10.1 следующие обновления
-можно ставить из **Settings → Tailbar updates** одной кнопкой (v0.10.2 усилил
-апдейтер; v0.10.3 исправляет перезапуск после обновления — закрывает modal
-sheet и ждёт выхода старого PID, а helper-side recovery автоматически завершает
-обновление с v0.10.2; v0.10.4 исправляет ошибку root-владения после распаковки
-`ditto` ZIP с non-root uid CI-раннера; v0.10.5 очищает залипшую старую ошибку
-обновления после ручной установки — helper при старте сбрасывает `.failed` с
-target <= установленной версии в `.idle`, приложение такой статус игнорирует,
-а свежие ошибки для более новой target остаются видны; v0.10.6 исправляет
-in-app обновление с user-owned `/Applications/Tailbar.app` после ручной
-установки — root helper принимает реальный каталог, принадлежащий пользователю
-(symlink и не-каталоги по-прежнему отклоняются), при строгих root-only проверках
-extracted/staged/helper; v0.13.0 добавляет центр управления Xray в менюбаре,
-вкладку Xray в стиле INCY и нативный матричный значок `T` с анимацией и
-верхней левой точкой статуса Xray, а также удаляет весь legacy-код внешних
-прокси и TUN Happ / INCY, сохраняя Direct `/1` маршрутизацию, Xray TUN,
-восстановление LAN-маршрута и split-маршруты для конфликтующих `/25` подсетей;
-v0.12.2 автоматически восстанавливает зависшие
-exit node после сна, быстрее проверяет сеть после короткого сна и сна дисплея и
-предупреждает об устаревшем root-helper после ручного обновления через DMG;
-v0.12.1 исправляет конфликт удалённых Tailscale
-subnet-маршрутов с локальной LAN — маршрут автоматически делится на
-half-prefix маршруты через Tailscale `utun` с закреплённым локальным шлюзом и
-очищается при отключении, выходе, смене настроек или сети; v0.12.0 добавляет избранные Xray-серверы, компактные
-действия подписки и активацию с учётом активного Space, исправляет права
-helper-сокета после перезагрузки/экрана блокировки; v0.11.2 сохраняет accessory-режим при скрытии Dock, полирует отступы
-панели инструментов и делает компактное авторазмерное окно настроек;
-v0.11.1 исправляет меню в строке состояния в полноэкранных Space macOS;
-v0.11.0 добавляет нативное окно настроек с вкладками
-и карточную диагностику, обновлённый интерфейс главного окна и Xray,
-восстановление маршрута физической LAN-подсети при выходе и отключает
-**Send HWID** по умолчанию; включены все исправления v0.10.2–v0.10.6).
-
-**Важно: однократная ручная установка с v0.10.2–v0.10.5.** Старые helper'ы не
-смогут поставить v0.10.6+ из приложения. Helper v0.10.2/v0.10.3 всё ещё
-отклоняет распакованный `Tailbar.app` с ошибкой `Downloaded Tailbar.app ... is
-not owned by root`; helper v0.10.4/v0.10.5 отклоняет существующий user-owned
-бандл после ручной установки с ошибкой `Existing Tailbar.app at
-/Applications/Tailbar.app is not owned by root (changes rolled back)`. Установите
-v0.13.0 один раз вручную командой `install-release.sh` ниже (или
-`./install-release.sh --version 0.13.0` / `./install.sh` из исходников). После
-этой однократной ручной установки будущие обновления из приложения работают
-штатно и для user-owned (после ручной установки), и для root-owned (после
-in-app) бандла. Для v0.10.4/v0.10.5 альтернатива — сделать существующий бандл
-root-owned (`sudo chown -R root:wheel /Applications/Tailbar.app`), тогда старый
-helper сможет поставить исправление из приложения; но рекомендуемый путь —
-однократная ручная установка v0.13.0.
+Требуется **Apple Silicon**, **macOS 15+** и Homebrew `tailscale` (установится автоматически, если его нет):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/s1ttt/tailbar-macos/main/install-release.sh | bash
 ```
 
-### Вручную через DMG / ZIP
+Устанавливает `Tailbar.app` и единый системный хелпер (`app.tailbar.helperd`). Дальнейшие версии обновляются в один клик из **Settings → Updates** — без Терминала и пароля.
 
-1. Установите `brew install tailscale`.
-2. Используйте установщик в одну команду выше (рекомендуется): он ставит
-   `Tailbar.app` и единственный root-helper `app.tailbar.helperd` вместе.
-   При ручной установке DMG/ZIP перетащите `Tailbar.app` в «Программы» и
-   запустите `install-release.sh` (или `./install.sh` из исходников), чтобы
-   установить helper. Само окно приложения не может менять root-маршруты и
-   запускать root `tailscaled`.
-3. Откройте приложение; статус helper — в **Settings → Background helper** и
-   **Diagnostics**. Включите Tailscale, пройдите вход и при необходимости
-   выберите exit node. Для Xray откройте раздел **Xray**, добавьте подписку
-   или импортируйте URI/JSON и включите Xray.
+> [!NOTE]
+> Сборки подписаны ad-hoc (без нотаризации Apple). Подробности по проверке SHA-256, установке из DMG и удалению — в [INSTALL.md](INSTALL.md).
 
-Обновляетесь с **Tailnet Bridge 0.5** (`TailscaleMenuBar.app`)? Удалите
-старое приложение и заново включите **Launch at login** — подробности в
-разделе [Upgrading from 0.5](INSTALL.md#upgrading-from-05-tailnet-bridge--tailscalemenubarapp).
+---
 
-Бинарный пакет **подписан ad-hoc и не нотариализован Apple**, если релиз не
-собран с Developer ID; ad-hoc-подпись подтверждает только целостность, а не
-издателя. Для обновлений из приложения доверие опирается на закреплённый
-GitHub-репозиторий по HTTPS и SHA-256 релиза; аутентификация издателя требует
-Developer ID и нотариализации. Если macOS заблокирует запуск, используйте
-[официальную процедуру Open Anyway](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
-Единственный root-helper `app.tailbar.helperd` устанавливается обычным
-LaunchDaemon и не требует `SMAppService`/Developer ID. Подробности проверки,
-сборки из исходников, статуса helper и удаления — в [INSTALL.md](INSTALL.md).
+## Возможности
 
-## Что приложение делает с системой
+### Центр управления в менюбаре
+- **Два быстрых тумблера** — **Tailbar** (Tailscale) и **Xray** прямо в шапке меню, в компактных нативных пропорциях macOS.
+- **Подменю `Xray >`:** **Избранные** серверы в один клик, отдельные подменю по подпискам (`Update` / `Ping Subscription`), **Ping Current / Favorites / All**, **Update All Subscriptions**, **Import from Clipboard**, а также быстрые галочки **Auto-connect** и **Send HWID**.
+- **Работа в полноэкранных Space:** пока окно открыто на текущем рабочем столе, Tailbar работает как полноценное `.regular`-приложение с точкой в Dock; при закрытых окнах или переходе в полноэкранный Space автоматически переключается в `.accessory`.
 
-Tailbar читает состояние и выполняет команды Tailscale: выбранные вами, а
-также остановку перед сном и возврат после пробуждения. При включённом ремонте
-сети оно может перезапустить Wi-Fi. Само UI-окно маршруты не меняет и прав
-администратора не требует. Встроенный root-helper `app.tailbar.helperd`
-управляет `tailscaled`, маршрутами/DNS и Xray; логи пишутся в
-`/var/log/tailbar-tailscaled.log`, `/var/log/tailbar-route-watchdog.log` и
-`/var/log/tailbar-xray.log`. **Quit** отключает Tailscale (`tailscale down`),
-останавливает Xray и закрывает Tailbar; при `TAILBAR_FOLLOW_APP=1` (по
-умолчанию) `tailscaled` также останавливается и запускается при следующем
-открытии Tailbar.
+### Встроенный Xray-core (`v26.11.9`)
+- **Протоколы и транспорты:** VLESS (REALITY и Vision), VMess, Trojan, Shadowsocks, Hysteria2, SOCKS5, HTTP; TCP, WebSocket, gRPC, HTTPUpgrade, XHTTP; встроенные `geoip.dat` и `geosite.dat`.
+- **Спокойный десктопный UI:** карточки подписок с трафиком и сроком действия, секция **Favorites** сверху, кликабельный **Proxy-GET пинг** на каждой строке, двойной клик для подключения и нативное контекстное меню по правому клику (`Connect`, `Ping`, `Favorite`, `Copy Link / Endpoint / JSON`, `Remove`).
+- **Fail-closed защита TUN:** якорь `pf` (`com.apple/tailbar-xray-failclosed`) блокирует прямой выход трафика мимо Xray во время работы, запуска или перезапуска.
+- **Опциональный HWID:** выключен по умолчанию; включается в **Settings → Xray** для панелей с лимитом устройств.
 
-## Конфиденциальность
+### Tailscale и стабильность сети
+- **Устройства и Exit Node:** трёхколоночное окно с поиском, деталями устройств, копированием MagicDNS и переключением exit node в один клик.
+- **Сон и пробуждение:** останавливает Tailscale перед сном и восстанавливает соединение с прежним exit node после пробуждения; быстрая проверка здоровья после короткого сна сама переподключает зависший exit node, даже если DISCO ping ещё отвечает.
+- **Защита маршрутов и LAN:** восстанавливает локальный LAN-маршрут при выходе, автоматически делит конфликтующие подсети Tailscale (например, совпадающую `192.168.1.0/24`) через `/25` с закреплением локального шлюза и предупреждает об устаревшем хелпере после ручной установки из DMG.
 
-В репозитории только синтетические примеры. Приложение не содержит
-встроенных подписок, ключей, данных tailnet или официального Tailscale.
-Добавленные вами Xray-профили, URL подписок и их секреты хранятся локально и
-отправляются только на указанные вами адреса; URL и credentials не пишутся в
-логи. HWID генерируется локально и отправляется только при включённом **Send
-HWID** (по умолчанию выключен). Телеметрии проекта нет. Апдейтер обращается к GitHub Releases API и
-файлам релиза только при проверке или установке обновления. Ремонт сети
-обращается к `captive.apple.com`, ping — только к настроенному URL (по
-умолчанию `https://www.gstatic.com/generate_204`).
+---
 
-## Лицензия и товарные знаки
+## Режимы трафика
 
-Исходный код распространяется по [BSD-3-Clause](../LICENSE). Код и графика
-Tailbar собственные: значок в менюбаре и иконка в Dock рисуются в коде,
-чужих изображений приложение не содержит и не читает. Встроенный Xray-core
-v26.11.9 распространяется по MPL-2.0; см. [Third-party notices](../THIRD_PARTY_NOTICES.md).
-Tailscale — товарный знак Tailscale Inc.; INCY и Happ принадлежат своим
-владельцам. Названия упоминаются только для указания совместимости. Проект не
-связан с разработчиками Tailscale, INCY или Happ и не одобрен ими.
+| Режим | Обычный интернет | Tailnet и хоумлаба | Локальная сеть (`en0`) |
+|---|---|---|---|
+| **Только Xray** (`Tailbar` Выкл, `Xray` Вкл) | Через **Xray TUN** (`pf` fail-closed) | Выкл | Напрямую |
+| **Только Tailscale** (`Tailbar` Вкл, `Xray` Выкл) | Напрямую *(или через Exit Node)* | Через **Tailscale** | Напрямую |
+| **Xray + Tailscale** (без Exit Node) | Через **Xray TUN** | Через **Tailscale** *(поверх Xray)* | Напрямую |
+| **Xray + Tailscale + Exit Node** | `Mac → Xray → Tailscale → Exit Node` | Через **Tailscale** *(поверх Xray)* | Напрямую |
+
+---
+
+## Индикация иконки в менюбаре
+
+| Состояние | Вид иконки |
+|---|---|
+| Отключено | Все 9 точек тусклые |
+| Подключение / переключение | 16-кадровая бинарная анимация точек |
+| Tailscale подключён | Классическая **T**-сетка (средний ряд + нижний центр) |
+| Активен Exit Node | **T**-сетка + скруглённая стрелка `→` справа снизу |
+| Предупреждение сети | **T**-сетка + значок `!` справа снизу |
+| Статус встроенного Xray | Верхняя левая цветная точка: **зелёная** — работает · **оранжевая** — запуск · **красная** — ошибка |
+
+---
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    UI["Tailbar.app<br/>Менюбар и окно"] -->|Unix socket IPC| Helper["app.tailbar.helperd<br/>Единый Root LaunchDaemon"]
+    UI -->|CLI / локальный сокет| TS["Homebrew tailscaled"]
+    Helper -->|прямой запуск| TS
+    Helper -->|xray run| Xray["Xray-core v26.11.9<br/>TUN + pf fail-closed"]
+    Helper -->|route & DNS watchdog| Routes["Маршруты macOS и pf"]
+    TS -->|подложка через Xray| Xray
+    TS -->|tailnet / exit node| Tailnet["Ваш Tailnet"]
+    Xray --> Internet["Интернет"]
+```
+
+Интерфейс работает без прав root. Один встроенный `LaunchDaemon` (`app.tailbar.helperd` в `/Library/PrivilegedHelperTools/app.tailbar.helper/`) управляет `tailscaled`, watchdog-ом маршрутов, Xray-core и транзакционными обновлениями приложения.
+
+---
+
+## Сборка из исходников
+
+Требуется Xcode Command Line Tools на Apple Silicon macOS 15+:
+
+```sh
+./build.sh
+./Tailbar.app/Contents/MacOS/Tailbar --self-test
+./scripts/test-watchdog-routing.sh
+codesign --verify --deep --strict Tailbar.app
+```
+
+Локальная установка из исходников: `./install.sh`. Автотесты включают **757 проверок приложения/Xray/апдейтера** и **124 теста маршрутизации watchdog** без изменения реальных маршрутов, DNS и `pf`. См. [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+---
+
+## Приватность и лицензия
+
+- **Только локально:** никакой телеметрии, аналитики или встроенных ключей. Профили и ссылки подписок хранятся локально и никогда не пишутся в логи.
+- **Лицензия:** [BSD-3-Clause](../LICENSE). Включает оригинальный бинарник Xray-core v26.11.9 (MPL-2.0) — см. [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- Tailbar — независимый проект, не связанный с Tailscale Inc. и XTLS/Xray-core.
