@@ -4,18 +4,17 @@ import CoreWLAN
 // MARK: - network health and repair
 //
 // Moving between networks (a phone hotspot at one place, home Wi-Fi at
-// another), quitting INCY / Happ, or switching an exit node off can leave the
-// Mac with Wi-Fi connected but no working internet: the unscoped default route
-// is gone (both clients and Tailscale's exit-node teardown remove the shared
-// /0), a route still points at a dead tunnel, or DNS still points at a resolver
-// that has gone away. The manual cure was "quit everything, toggle Wi-Fi".
-// Detect those states and apply the same cure automatically, or on demand via
-// Repair Network: stop Tailscale, restart Wi-Fi, then restore Tailscale.
+// another) or switching an exit node off can leave the Mac with Wi-Fi
+// connected but no working internet: the unscoped default route is gone
+// (both clients and Tailscale's exit-node teardown remove the shared /0), a
+// route still points at a dead tunnel, or DNS still points at a resolver that
+// has gone away. The manual cure was "quit everything, toggle Wi-Fi". Detect
+// those states and apply the same cure automatically, or on demand via Repair
+// Network: stop Tailscale, restart Wi-Fi, then restore Tailscale.
 
 enum NetworkProblem: Equatable {
     case noPrimaryRoute
     case deadTunnelRoute(String)
-    case staleClientDNS
     case staleTailscaleDNS
     case conflictingTailscale(String)
     case exitNodeUnreachable
@@ -25,7 +24,6 @@ enum NetworkProblem: Equatable {
         switch self {
         case .noPrimaryRoute: return "Wi-Fi is up but there is no default route"
         case .deadTunnelRoute(let iface): return "Traffic is routed into a dead tunnel (\(iface))"
-        case .staleClientDNS: return "DNS still points at INCY / Happ, which is not running"
         case .staleTailscaleDNS: return "DNS still points at Tailscale, which is stopped"
         case .conflictingTailscale(let iface): return "Another Tailscale client is active on \(iface)"
         case .exitNodeUnreachable: return "The exit node does not answer"
@@ -40,25 +38,25 @@ enum AutoRepairAction: Equatable {
     case repairNetwork
 }
 
-/// Decides what automatic repair is safe to run without fighting Happ / INCY
-/// or dropping a mobile hotspot on transient stalls.
+/// Decides what automatic repair is safe to run without dropping a mobile
+/// hotspot on transient stalls.
 /// - `.noInternet` alone and `.conflictingTailscale` are diagnostic warnings
 ///   only: bouncing Wi-Fi on a whitelisted mobile hotspot when `captive.apple.com`
-///   times out tears down Happ/INCY and creates a reconnect race.
+///   times out creates a reconnect race.
 /// - `.exitNodeUnreachable` reconnects Tailscale only (never toggles Wi-Fi).
-/// - Broken local routes/DNS trigger a full Wi-Fi repair only when no Happ/INCY
-///   tunnel is currently active.
-func autoRepairAction(for problems: [NetworkProblem], clientTunnelActive: Bool) -> AutoRepairAction {
+/// - Broken local routes/DNS trigger a full Wi-Fi repair only when the built-in
+///   Xray tunnel is not currently active.
+func autoRepairAction(for problems: [NetworkProblem], xrayTunnelActive: Bool) -> AutoRepairAction {
     let brokenLocal = problems.contains { problem in
         switch problem {
-        case .noPrimaryRoute, .deadTunnelRoute, .staleClientDNS, .staleTailscaleDNS:
+        case .noPrimaryRoute, .deadTunnelRoute, .staleTailscaleDNS:
             return true
         case .conflictingTailscale, .exitNodeUnreachable, .noInternet:
             return false
         }
     }
     if brokenLocal {
-        return clientTunnelActive ? .none : .repairNetwork
+        return xrayTunnelActive ? .none : .repairNetwork
     }
     if problems.contains(.exitNodeUnreachable) {
         return .reconnectTailscale
@@ -69,7 +67,7 @@ func autoRepairAction(for problems: [NetworkProblem], clientTunnelActive: Bool) 
 struct NetworkHealthReport {
     var problems: [NetworkProblem] = []
     var uplink = false
-    var clientTunnelActive = false
+    var xrayTunnelActive = false
     var checked = false
     var probed = false
 
@@ -184,9 +182,6 @@ func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleSt
     }
 
     if let server = primaryNameserver(scutilDNS: dns) {
-        if (server.hasPrefix("198.18.") || server.hasPrefix("198.19.")) && !incyTunnelPresent(ifconfig: ifconfig) {
-            problems.append(.staleClientDNS)
-        }
         if server == "100.100.100.100", let state = tailscaleState, !["Running", "Starting"].contains(state) {
             problems.append(.staleTailscaleDNS)
         }
@@ -231,13 +226,6 @@ extension AppDelegate {
         let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in self?.checkNetworkHealth() }
         RunLoop.main.add(timer, forMode: .common)
         healthTimer = timer
-        // Quitting or starting INCY / Happ is when routes and DNS get rewritten.
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
-                if id == "llc.itdev.incy" || id == "com.happ.www" { self?.scheduleHealthCheck(after: 5) }
-            })
-        }
         scheduleHealthCheck(after: 10)
     }
 
@@ -254,7 +242,7 @@ extension AppDelegate {
         let status = fetchStatus()
         var report = NetworkHealthReport(checked: true)
         report.uplink = livePhysicalUplinkPresent(netstat: netstat, ifconfig: ifconfig)
-        report.clientTunnelActive = clientTunnelPresent(ifconfig: ifconfig)
+        report.xrayTunnelActive = xrayTunnelPresent(ifconfig: ifconfig)
         guard report.uplink else { return report }
         let selfIPs = status?.selfNode?.TailscaleIPs ?? []
         report.problems = diagnoseNetwork(netstat: netstat, ifconfig: ifconfig, dns: dns,
@@ -262,7 +250,7 @@ extension AppDelegate {
         report.probed = probe
         let localBroken = report.problems.contains {
             switch $0 {
-            case .noPrimaryRoute, .deadTunnelRoute, .staleClientDNS, .staleTailscaleDNS: return true
+            case .noPrimaryRoute, .deadTunnelRoute, .staleTailscaleDNS: return true
             default: return false
             }
         }
@@ -311,15 +299,14 @@ extension AppDelegate {
             repairGaveUpNotified = false
             return
         }
-        let action = autoRepairAction(for: report.problems, clientTunnelActive: report.clientTunnelActive)
+        let action = autoRepairAction(for: report.problems, xrayTunnelActive: report.xrayTunnelActive)
         guard action != .none else {
             problemSince = nil
             return
         }
         guard autoRepairNetwork, !networkBusy, !terminating else { return }
-        // Routes and DNS settle for several seconds while Happ/INCY reconnects
-        // or the root route helper restores /0: act only on a problem that is
-        // still there after 20 s.
+        // Routes and DNS settle for several seconds while the root route helper
+        // restores /0: act only on a problem that is still there after 20 s.
         guard let since = problemSince else {
             problemSince = Date()
             scheduleHealthCheck(after: 20)
@@ -330,7 +317,7 @@ extension AppDelegate {
             if !repairGaveUpNotified {
                 repairGaveUpNotified = true
                 postNotification(title: "Network still broken",
-                                 body: report.problems.map(\.summary).joined(separator: "\n") + "\nAutomatic repair stopped. Check INCY / Happ and the exit node, then use Repair Network.")
+                                 body: report.problems.map(\.summary).joined(separator: "\n") + "\nAutomatic repair stopped. Check the network and the exit node, then use Repair Network.")
             }
             return
         }
@@ -353,19 +340,18 @@ extension AppDelegate {
     }
 
     /// The manual cure, automated: stop Tailscale, restart Wi-Fi, wait for the
-    /// uplink and INCY / Happ, then restore Tailscale as it was.
+    /// uplink, then restore Tailscale as it was.
     func startNetworkRepair(automatic: Bool) {
         guard !networkBusy, !terminating else { return }
         let wasRunning = currentStatus?.backendState == "Running" && currentPrefs?.LoggedOut != true
         let before = wasRunning ? makeReconnectSnapshot() : nil
-        let problems = networkHealth.problems
         repairingNetwork = true
         commandInProgress = true
         updateDashboard()
         if !trackingMenu { rebuildMenu(status: currentStatus) }
         DispatchQueue.global(qos: .userInitiated).async {
             var snapshot = before
-            snapshot?.clientTunnel = clientTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
+            snapshot?.xrayTunnel = xrayTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
             if wasRunning { self.takeTailscaleDown() }
             let cycled = self.restartWiFi()
             var uplink = false
@@ -395,7 +381,7 @@ extension AppDelegate {
             }
             var restored: (ok: Bool, outcome: String)?
             if let snapshot = snapshot {
-                self.waitForClient(snapshot, timeout: 45)
+                self.waitForXrayTunnel(snapshot, timeout: 45)
                 Thread.sleep(forTimeInterval: 3)
                 restored = self.restoreTailscale(snapshot)
             } else {
@@ -419,9 +405,6 @@ extension AppDelegate {
                     self.repairGaveUpNotified = true
                     var body = after.problems.map(\.summary).joined(separator: "\n")
                     if !cycled { body += "\nThe app could not restart Wi-Fi; turn it off and on in Control Center." }
-                    if problems.contains(.staleClientDNS) || after.problems.contains(.staleClientDNS) {
-                        body += "\nIf INCY / Happ was force-quit, start it and quit it normally."
-                    }
                     self.postNotification(title: "Network still broken", body: body)
                 }
                 self.updateDashboard()

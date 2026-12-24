@@ -448,7 +448,6 @@ struct XrayDNSConfig: Codable, Equatable, Sendable {
     var hosts: [String: [String]]
     var queryStrategy: String
     var enableFakeDNS: Bool
-    /// Must not overlap INCY's pinned 198.18.0.0/16 range.
     var fakeDNSPool: String
     var fakeDNSPoolSize: Int
 

@@ -3,14 +3,14 @@ import IOKit.pwr_mgt
 
 // MARK: - sleep / wake recovery
 //
-// With INCY (or Happ) configured to keep its VPN up during sleep, a running
-// Tailscale with an exit node (whose 0/1 and 128.0/1 routes come from
-// tailscaled itself or the route helper) does not survive a lid close:
-// while the link is down INCY can lose the host route to its own server, and
-// on wake that traffic follows the /1 routes into Tailscale, whose underlay is
-// INCY itself. Nothing recovers from that loop until every client restarts.
-// Mirror the manual fix instead: take Tailscale down before sleep, wait after
-// wake until the uplink and INCY are back, then bring Tailscale up again.
+// A running Tailscale with an exit node (whose 0/1 and 128.0/1 routes come
+// from tailscaled itself or the route helper) does not survive a lid close:
+// while the link is down the underlay host route can vanish, and on wake
+// traffic follows the /1 routes into Tailscale, whose underlay is the stale
+// path. Nothing recovers from that loop until the client restarts. Mirror the
+// manual fix instead: take Tailscale down before sleep, wait after wake until
+// the uplink (and built-in Xray TUN, if it was active) is back, then bring
+// Tailscale up again.
 
 // iokit_common_msg() is a function-like C macro, which Swift does not import.
 private let ioMessageCanSystemSleep: natural_t = 0xE000_0270
@@ -64,8 +64,7 @@ final class SystemSleepObserver {
 struct ReconnectSnapshot {
     let prefs: TSPrefs?
     let exitNodeTarget: String?
-    let proxyPort: Int?
-    var clientTunnel = false
+    var xrayTunnel = false
 }
 
 func commandOutput(_ path: String, _ arguments: [String]) -> String {
@@ -81,45 +80,10 @@ func commandOutput(_ path: String, _ arguments: [String]) -> String {
     return String(data: data, encoding: .utf8) ?? ""
 }
 
-/// INCY TUN mode uses a fake-IP utun in 198.18.0.0/15; the route helper keys
-/// on its 198.18.0.2 address.
-func incyTunnelPresent(ifconfig: String) -> Bool {
-    var iface = ""
-    for line in ifconfig.split(separator: "\n") {
-        if let first = line.first, !first.isWhitespace {
-            iface = String(line.prefix { $0 != ":" })
-            continue
-        }
-        let fields = line.split(whereSeparator: { $0.isWhitespace })
-        if iface.hasPrefix("utun"), fields.count > 1, fields[0] == "inet",
-           fields[1].hasPrefix("198.18.") || fields[1].hasPrefix("198.19.") {
-            return true
-        }
-    }
-    return false
-}
-
-/// Xray TUN (default gateway 172.19.0.1/30 -> local 172.19.0.2, or the
+/// Built-in Xray TUN (default gateway 172.19.0.1/30 -> local 172.19.0.2, or the
 /// IPv6 gateway from the Xray TUN profile) on a utun interface.
 func xrayTunnelPresent(ifconfig: String) -> Bool {
     XrayTunDetector.detect(ifconfig: ifconfig, parameters: XrayTunParameters()) != nil
-}
-
-/// INCY TUN (198.18.0.0/15), Happ TUN (169.254.10.0/24) or Xray TUN on a utun interface.
-func clientTunnelPresent(ifconfig: String) -> Bool {
-    var iface = ""
-    for line in ifconfig.split(separator: "\n") {
-        if let first = line.first, !first.isWhitespace {
-            iface = String(line.prefix { $0 != ":" })
-            continue
-        }
-        let fields = line.split(whereSeparator: { $0.isWhitespace })
-        if iface.hasPrefix("utun"), fields.count > 1, fields[0] == "inet",
-           fields[1].hasPrefix("198.18.") || fields[1].hasPrefix("198.19.") || fields[1].hasPrefix("169.254.10.") {
-            return true
-        }
-    }
-    return xrayTunnelPresent(ifconfig: ifconfig)
 }
 
 private func netstatRows(_ netstat: String) -> [[Substring]] {
@@ -241,8 +205,7 @@ extension AppDelegate {
     }
 
     func makeReconnectSnapshot() -> ReconnectSnapshot {
-        ReconnectSnapshot(prefs: currentPrefs, exitNodeTarget: exitNodeTarget(of: currentStatus),
-                          proxyPort: clientTransport.proxyPort)
+        ReconnectSnapshot(prefs: currentPrefs, exitNodeTarget: exitNodeTarget(of: currentStatus))
     }
 
     /// Runs `down` and waits for the /1 routes to go (the root route helper
@@ -268,10 +231,10 @@ extension AppDelegate {
         commandInProgress = true
         updateDashboard()
         DispatchQueue.global(qos: .userInitiated).async {
-            let tunnel = clientTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
+            let tunnel = xrayTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
             self.takeTailscaleDown()
             DispatchQueue.main.async {
-                self.pendingReconnect?.clientTunnel = tunnel
+                self.pendingReconnect?.xrayTunnel = tunnel
                 self.commandInProgress = false
                 self.updateDashboard()
                 done()
@@ -303,9 +266,9 @@ extension AppDelegate {
                 self.waitingForUplink = false
                 if !self.trackingMenu { self.rebuildMenu(status: self.currentStatus) }
             }
-            self.waitForClient(snapshot, generation: generation, timeout: 45)
+            self.waitForXrayTunnel(snapshot, generation: generation, timeout: 45)
             guard self.reconnectStillPending(generation) else { return }
-            // INCY / Happ reconnects to its server only after the link is up.
+            // Let the fresh uplink and any built-in tunnel settle before up.
             Thread.sleep(forTimeInterval: 3)
             self.finishReconnect(snapshot, generation: generation, holdingBusy: false)
         }
@@ -332,16 +295,15 @@ extension AppDelegate {
         }
     }
 
-    /// Waits for the INCY/Happ TUN / local proxy seen before sleep. Background
-    /// thread only. Gives up after `timeout` (the user may have switched modes)
-    /// and lets `up` try anyway.
-    func waitForClient(_ snapshot: ReconnectSnapshot, generation: Int? = nil, timeout: TimeInterval) {
+    /// Waits for the built-in Xray TUN seen before sleep to come back.
+    /// Background thread only. Gives up after `timeout` (the user may have
+    /// switched modes) and lets `up` try anyway.
+    func waitForXrayTunnel(_ snapshot: ReconnectSnapshot, generation: Int? = nil, timeout: TimeInterval) {
+        guard snapshot.xrayTunnel else { return }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let generation = generation, !reconnectStillPending(generation) { return }
-            let proxy = snapshot.proxyPort.map { isPortOpen($0) } ?? true
-            let tunnel = !snapshot.clientTunnel || clientTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", []))
-            if proxy && tunnel { return }
+            if xrayTunnelPresent(ifconfig: commandOutput("/sbin/ifconfig", [])) { return }
             Thread.sleep(forTimeInterval: 2)
         }
     }
@@ -407,7 +369,7 @@ extension AppDelegate {
         } else {
             let detail = result.outcome.trimmingCharacters(in: .whitespacesAndNewlines)
             postNotification(title: "Couldn't reconnect Tailscale",
-                             body: (detail.isEmpty ? "" : detail + "\n") + "Check INCY / Happ, then use Repair Network.")
+                             body: (detail.isEmpty ? "" : detail + "\n") + "Check the network, then use Repair Network.")
         }
     }
 

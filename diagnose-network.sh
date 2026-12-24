@@ -14,15 +14,6 @@ for service in app.tailbar.route-watchdog app.tailbar.tailscaled-wrapper homebre
     awk '/state =|program =|pid =|last exit code|Could not find service|not permitted/'
 done
 
-section 'Local TCP proxy listeners (not a CONNECT health check)'
-for port in 10808 10809 10820; do
-  if nc -z -G 1 -w 1 127.0.0.1 "$port" </dev/null >/dev/null 2>&1; then
-    printf '%s open\n' "$port"
-  else
-    printf '%s closed or unreachable\n' "$port"
-  fi
-done
-
 section 'IPv4 routes'
 netstat -rn -f inet
 section 'Route lookups only; no packets sent'

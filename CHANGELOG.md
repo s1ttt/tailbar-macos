@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.13.0 — menu bar Xray control center, INCY-inspired Xray tab and native-matched icon (2026-12-24)
+
+- **Menu bar Xray control center:** compact native-scale `Tailbar` and `Xray`
+  toggle headers (`38×20 pt` switches, `34 pt` height, auto-stretching full menu
+  width, truncated network warnings) plus an upgraded `Xray >` submenu with
+  direct Favorites, per-subscription submenus (`Update` / `Ping Subscription`),
+  `Ping Current` / `Ping Favorites` / `Ping All`, `Update All Subscriptions`,
+  `Import from Clipboard`, and inline `Auto-connect Xray` /
+  `Send Device ID (HWID)` toggles.
+- **INCY-inspired desktop Xray tab:** calm tinted selection with a crisp accent
+  border, clickable per-row Ping (`⚡` / colored latency pill), double-click to
+  connect/switch, native macOS right-click context menu (`Connect`, `Ping`,
+  `Favorite`, `Copy Share Link`, `Copy Endpoint`, `Copy JSON Config`,
+  `Remove`), grouped subscription cards with 2-line headers and Ping Favorites,
+  and a focused right-hand details pane without duplicate subscription cards.
+- **Native-matched menu bar icon and animation:** classic `T` 3×3 dot matrix
+  sized to match official Tailscale, crisp rounded-stroke Exit Node `→` arrow
+  with knockout halo, 16-frame crisp binary connecting animation across all
+  connect/switch transitions, and top-left built-in Xray status dot (green
+  running, orange starting, red failed).
+- **Clean Direct + built-in Xray architecture:** removed all legacy external
+  Happ / INCY proxy and TUN code across the UI, `NetworkHealth`, `SleepWake`,
+  `tailscaled-wrapper.sh` and `tailscale-watchdog.sh` while preserving Direct
+  `/1` routing, Xray TUN, LAN route restore and colliding `/25` subnet
+  split-routes.
+- **Tests and docs:** `757` self-test checks and `124` watchdog routing checks
+  pass. Version `0.13.0` (build `24`).
+
 ## 0.12.2 — wedged exit-node recovery after sleep and outdated helper detection (2026-12-23)
 
 - **Auto-recovery for wedged exit nodes after sleep:** when an exit node is

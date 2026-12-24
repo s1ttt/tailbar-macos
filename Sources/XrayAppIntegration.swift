@@ -10,8 +10,11 @@ extension AppDelegate {
         manager.onUpdate = { [weak self] in
             let apply = {
                 self?.updateDashboard()
-                if let self, !self.trackingMenu {
-                    self.rebuildMenu(status: self.currentStatus)
+                if let self {
+                    self.applyIconUpdate(status: self.currentStatus)
+                    if !self.trackingMenu {
+                        self.rebuildMenu(status: self.currentStatus)
+                    }
                 }
             }
             if Thread.isMainThread {
@@ -54,106 +57,252 @@ extension AppDelegate {
 
     func buildXrayMenu() -> NSMenu {
         let manager = xrayManager
-        let snapshot = manager.data
-        let presentation = manager.presentation
+        return buildXrayMenu(snapshot: manager.data,
+                             presentation: manager.presentation,
+                             pingResults: manager.pingResults)
+    }
+
+    func buildXrayMenu(snapshot: XrayStoreData,
+                       presentation: XrayPresentation,
+                       pingResults: [String: XrayPingResult]) -> NSMenu {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
 
-        let status = NSMenuItem(title: "Status: \(presentation.statusSummary)", action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        submenu.addItem(status)
-
-        if !presentation.helperReachable {
-            let helper = NSMenuItem(title: presentation.helperLine, action: nil, keyEquivalent: "")
-            helper.isEnabled = false
-            submenu.addItem(helper)
-        }
-
-        let toggle = NSMenuItem(title: presentation.isOn ? "Turn Xray Off" : "Turn Xray On",
-                                action: #selector(toggleXrayMenuAction(_:)),
-                                keyEquivalent: "")
-        toggle.target = self
-        toggle.state = presentation.isOn ? .on : .off
-        toggle.isEnabled = !presentation.isBusy
-        toggle.toolTip = presentation.isOn
-            ? "Stop the Xray TUN tunnel; Tailscale runs directly"
-            : "Start the Xray TUN tunnel and run Tailscale over it"
-        submenu.addItem(toggle)
-
-        let selectedName = snapshot.resolveConfig(id: snapshot.selectedProfileID)?.displayName ?? "None"
-        let current = NSMenuItem(title: "Profile: \(selectedName)", action: nil, keyEquivalent: "")
-        current.isEnabled = false
-        current.toolTip = "Currently selected Xray profile"
-        submenu.addItem(current)
-
-        if let selectedID = snapshot.selectedProfileID,
-           let pingResult = manager.pingResult(for: selectedID) {
-            let ping = NSMenuItem(title: "Ping: \(XrayPingFormatting.label(for: pingResult))",
-                                  action: nil,
-                                  keyEquivalent: "")
-            ping.isEnabled = false
-            ping.toolTip = "Latest ping result for the selected profile"
-            submenu.addItem(ping)
-        }
-
-        submenu.addItem(.separator())
-
-        let choose = NSMenuItem(title: "Choose Profile", action: nil, keyEquivalent: "")
-        let chooseMenu = NSMenu()
-        let rows = xrayServerRows(from: snapshot, sort: .name)
-        if rows.isEmpty {
-            let empty = NSMenuItem(title: "No profiles available", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            chooseMenu.addItem(empty)
-        }
-        let favoriteIDs = Set(snapshot.favoriteProfileIDs)
-        let favoriteRows = rows.filter { favoriteIDs.contains($0.id) }
-        if !favoriteRows.isEmpty {
-            let favoritesHeader = NSMenuItem(title: "Favorites", action: nil, keyEquivalent: "")
-            favoritesHeader.isEnabled = false
-            chooseMenu.addItem(favoritesHeader)
-            for row in favoriteRows {
-                chooseMenu.addItem(xrayChooseProfileMenuItem(row, selectedID: snapshot.selectedProfileID, starred: true))
+        // 1. Status / error line (only when needed)
+        if !presentation.helperReachable || presentation.lastError != nil {
+            let warningTitle: String
+            if !presentation.helperReachable {
+                warningTitle = presentation.helperLine
+            } else {
+                let shortError = xrayMenuTruncatedText(presentation.lastError ?? "", maxLength: 40)
+                warningTitle = shortError.isEmpty ? "Error" : "Error: \(shortError)"
             }
-            chooseMenu.addItem(.separator())
+            let warning = NSMenuItem(title: warningTitle, action: nil, keyEquivalent: "")
+            warning.isEnabled = false
+            warning.toolTip = presentation.lastError
+            submenu.addItem(warning)
         }
-        for row in rows where !favoriteIDs.contains(row.id) {
-            chooseMenu.addItem(xrayChooseProfileMenuItem(row, selectedID: snapshot.selectedProfileID, starred: false))
-        }
-        choose.submenu = chooseMenu
-        choose.isEnabled = !rows.isEmpty && !presentation.isBusy
-        submenu.addItem(choose)
 
+        let highlightedID = presentation.configId ?? snapshot.selectedProfileID
+        let sections = xrayServerSections(from: snapshot, pingResults: pingResults)
+        let favoriteRows = sections.first(where: { $0.isFavorites })?.rows ?? []
+
+        // 2. Favorites section directly inside Xray >
+        if !favoriteRows.isEmpty {
+            submenu.addItem(NSMenuItem.sectionHeader(title: "Favorites"))
+            for row in favoriteRows {
+                submenu.addItem(xrayMenuServerItem(row,
+                                                   selectedID: highlightedID,
+                                                   starred: true,
+                                                   busy: presentation.isBusy))
+            }
+            submenu.addItem(.separator())
+        }
+
+        // 3. Subscriptions & Servers, grouped by subscription (pinned first)
+        for subscription in xrayOrderedSubscriptions(snapshot.subscriptions) {
+            let rows = xrayMenuRows(for: subscription, pingResults: pingResults)
+            let prefix = subscription.isPinned ? "📌 " : ""
+            let subscriptionItem = NSMenuItem(title: "\(prefix)\(subscription.name) (\(rows.count))",
+                                              action: nil,
+                                              keyEquivalent: "")
+            let subscriptionMenu = NSMenu()
+            subscriptionMenu.autoenablesItems = false
+
+            let update = NSMenuItem(title: "Update Subscription",
+                                    action: #selector(refreshXraySubscriptionMenuAction(_:)),
+                                    keyEquivalent: "")
+            update.target = self
+            update.representedObject = subscription.id
+            update.isEnabled = !presentation.isBusy
+            update.toolTip = "Refresh \(subscription.name)"
+            subscriptionMenu.addItem(update)
+
+            let pingSubscription = NSMenuItem(title: "Ping Subscription",
+                                              action: #selector(pingXraySubscriptionMenuAction(_:)),
+                                              keyEquivalent: "")
+            pingSubscription.target = self
+            pingSubscription.representedObject = subscription.id
+            pingSubscription.isEnabled = !presentation.isPinging && !rows.isEmpty
+            pingSubscription.toolTip = "Ping servers in \(subscription.name)"
+            subscriptionMenu.addItem(pingSubscription)
+            subscriptionMenu.addItem(.separator())
+
+            if rows.isEmpty {
+                let empty = NSMenuItem(title: "No servers", action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                subscriptionMenu.addItem(empty)
+            } else {
+                for row in rows {
+                    subscriptionMenu.addItem(xrayMenuServerItem(row,
+                                                                selectedID: highlightedID,
+                                                                starred: snapshot.isFavorite(id: row.id),
+                                                                busy: presentation.isBusy))
+                }
+            }
+            subscriptionItem.submenu = subscriptionMenu
+            subscriptionItem.isEnabled = true
+            submenu.addItem(subscriptionItem)
+        }
+
+        let manualRows = xrayManualMenuRows(from: snapshot, pingResults: pingResults)
+        if !manualRows.isEmpty {
+            let importedItem = NSMenuItem(title: "Imported (\(manualRows.count))",
+                                          action: nil,
+                                          keyEquivalent: "")
+            let importedMenu = NSMenu()
+            importedMenu.autoenablesItems = false
+            for row in manualRows {
+                importedMenu.addItem(xrayMenuServerItem(row,
+                                                        selectedID: highlightedID,
+                                                        starred: snapshot.isFavorite(id: row.id),
+                                                        busy: presentation.isBusy))
+            }
+            importedItem.submenu = importedMenu
+            importedItem.isEnabled = true
+            submenu.addItem(importedItem)
+        }
+
+        let hasAnyConfigs = !snapshot.allProfiles.isEmpty || !snapshot.allImportedConfigs.isEmpty
+        if !hasAnyConfigs {
+            let empty = NSMenuItem(title: "No servers imported", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            submenu.addItem(empty)
+        }
         submenu.addItem(.separator())
 
-        if let error = presentation.lastError, !error.isEmpty {
-            let errorItem = NSMenuItem(title: "Error: \(error)", action: nil, keyEquivalent: "")
-            errorItem.isEnabled = false
-            errorItem.toolTip = error
-            submenu.addItem(errorItem)
-        }
+        // 4. Quick Ping actions
+        if presentation.isPinging {
+            let cancel = NSMenuItem(title: "Cancel Ping…",
+                                    action: #selector(cancelXrayPingMenuAction(_:)),
+                                    keyEquivalent: "")
+            cancel.target = self
+            cancel.toolTip = "Stop the current ping batch"
+            submenu.addItem(cancel)
+        } else {
+            let selectedID = snapshot.selectedProfileID
+            var pingCurrentTitle = "Ping Current"
+            if let selectedID,
+               let result = pingResults[selectedID],
+               result.state == .success,
+               let latency = result.latencyMs {
+                pingCurrentTitle += " (\(latency) ms)"
+            }
+            let pingCurrent = NSMenuItem(title: pingCurrentTitle,
+                                         action: #selector(pingCurrentXrayMenuAction(_:)),
+                                         keyEquivalent: "")
+            pingCurrent.target = self
+            pingCurrent.isEnabled = selectedID.flatMap { snapshot.resolveConfig(id: $0) } != nil
+            pingCurrent.toolTip = "Ping the selected Xray server through its outbound"
+            submenu.addItem(pingCurrent)
 
-        let manage = NSMenuItem(title: "Manage Xray…", action: #selector(showXrayDashboard(_:)), keyEquivalent: "")
+            let favoriteTargets = xrayFavoritePingTargets(from: snapshot)
+            if !favoriteTargets.isEmpty {
+                let pingFavorites = NSMenuItem(title: "Ping Favorites (\(favoriteTargets.count))",
+                                               action: #selector(pingFavoritesXrayMenuAction(_:)),
+                                               keyEquivalent: "")
+                pingFavorites.target = self
+                pingFavorites.isEnabled = true
+                pingFavorites.toolTip = "Ping favorited Xray servers"
+                submenu.addItem(pingFavorites)
+            }
+
+            let pingAll = NSMenuItem(title: "Ping All",
+                                     action: #selector(pingAllXrayMenuAction(_:)),
+                                     keyEquivalent: "")
+            pingAll.target = self
+            pingAll.isEnabled = hasAnyConfigs
+            pingAll.toolTip = "Ping every Xray server"
+            submenu.addItem(pingAll)
+        }
+        submenu.addItem(.separator())
+
+        // 5. Quick Subscriptions & Import
+        if !snapshot.subscriptions.isEmpty {
+            let updateAll = NSMenuItem(title: "Update All Subscriptions",
+                                       action: #selector(refreshAllXraySubscriptionsMenuAction(_:)),
+                                       keyEquivalent: "")
+            updateAll.target = self
+            updateAll.isEnabled = !presentation.isBusy
+            updateAll.toolTip = "Refresh every Xray subscription"
+            submenu.addItem(updateAll)
+        }
+        let importItem = NSMenuItem(title: "Import from Clipboard",
+                                    action: #selector(importXrayFromClipboardMenuAction(_:)),
+                                    keyEquivalent: "")
+        importItem.target = self
+        importItem.toolTip = "Import a subscription URL, share URI or JSON config from the clipboard"
+        submenu.addItem(importItem)
+        submenu.addItem(.separator())
+
+        // 6. Quick Xray Settings
+        let autoConnect = NSMenuItem(title: "Auto-connect Xray",
+                                     action: #selector(toggleXrayAutoConnectMenuAction(_:)),
+                                     keyEquivalent: "")
+        autoConnect.target = self
+        autoConnect.state = snapshot.autoConnect ? .on : .off
+        autoConnect.toolTip = "Start Xray automatically at launch"
+        submenu.addItem(autoConnect)
+
+        let sendHWID = NSMenuItem(title: "Send Device ID (HWID)",
+                                  action: #selector(toggleXraySendHWIDMenuAction(_:)),
+                                  keyEquivalent: "")
+        sendHWID.target = self
+        sendHWID.state = snapshot.sendHWID ? .on : .off
+        sendHWID.toolTip = "Send the per-install device ID when refreshing subscriptions"
+        submenu.addItem(sendHWID)
+        submenu.addItem(.separator())
+
+        // 7. Footer
+        let manage = NSMenuItem(title: "Manage Xray…",
+                                action: #selector(showXrayDashboard(_:)),
+                                keyEquivalent: "")
         manage.target = self
         submenu.addItem(manage)
 
         return submenu
     }
 
-    private func xrayChooseProfileMenuItem(_ row: XrayServerRow,
-                                           selectedID: String?,
-                                           starred: Bool) -> NSMenuItem {
-        let item = NSMenuItem(title: "\(row.name) — \(row.protocolLabel)",
+    private func xrayMenuServerItem(_ row: XrayServerRow,
+                                    selectedID: String?,
+                                    starred: Bool,
+                                    busy: Bool) -> NSMenuItem {
+        var title = row.name
+        if starred { title = "★ \(title)" }
+        if let pingResult = row.pingResult {
+            title += " · \(XrayPingFormatting.shortLabel(for: pingResult))"
+        }
+        let item = NSMenuItem(title: title,
                               action: #selector(selectXrayProfileFromMenu(_:)),
                               keyEquivalent: "")
         item.target = self
         item.representedObject = row.id
         item.state = selectedID == row.id ? .on : .off
+        item.isEnabled = !busy
         item.toolTip = "\(row.endpoint) · \(row.securityTransport) · \(row.subscriptionName)"
-        if starred {
-            item.image = NSImage(systemSymbolName: "star.fill", accessibilityDescription: "Favorite")
-        }
         return item
+    }
+
+    private func xrayMenuRows(for subscription: XraySubscription,
+                              pingResults: [String: XrayPingResult]) -> [XrayServerRow] {
+        var rows = subscription.profiles.map {
+            xrayProfileRow($0, subscriptionName: subscription.name, pingResults: pingResults)
+        }
+        rows += subscription.importedConfigs.map {
+            xrayImportedConfigRow($0, subscriptionName: subscription.name, pingResults: pingResults)
+        }
+        return rows
+    }
+
+    private func xrayManualMenuRows(from snapshot: XrayStoreData,
+                                    pingResults: [String: XrayPingResult]) -> [XrayServerRow] {
+        var rows = snapshot.profiles.map {
+            xrayProfileRow($0, subscriptionName: "Manual", pingResults: pingResults)
+        }
+        rows += snapshot.importedConfigs.map {
+            xrayImportedConfigRow($0, subscriptionName: "Manual", pingResults: pingResults)
+        }
+        return rows
     }
 
     // MARK: Dashboard callback wiring (called from AppLifecycle.showDashboard)
@@ -191,7 +340,9 @@ extension AppDelegate {
         controller.onXraySetSendHWID = { [weak self] value in self?.xraySetSendHWID(value) }
         controller.onXrayRefreshStatus = { [weak self] in self?.xrayTick() }
         controller.onXrayPingAll = { [weak self] in self?.xrayPingAll() }
+        controller.onXrayPingFavorites = { [weak self] in self?.pingXrayFavorites() }
         controller.onXrayPingConfig = { [weak self] id in self?.xrayPingConfig(id: id) }
+        controller.onXrayConnectConfig = { [weak self] id in self?.xrayConnectConfig(id: id) }
         controller.onXrayCancelPing = { [weak self] in self?.xrayCancelPing() }
         controller.onXraySetPingSettings = { [weak self] url, concurrency in
             self?.xraySetPingSettings(url: url, concurrency: concurrency)
@@ -208,6 +359,19 @@ extension AppDelegate {
     func xraySelectConfig(id: String) {
         let manager = xrayManager
         performXrayWork { try manager.selectConfig(id: id); return nil }
+    }
+
+    /// Selects a server and either switches the running tunnel to it or starts
+    /// Xray with it. Runs as one manager operation so selection and start never race.
+    func xrayConnectConfig(id: String) {
+        let manager = xrayManager
+        performXrayWork {
+            try manager.selectConfig(id: id)
+            if !manager.presentation.isOn {
+                try manager.enableXray()
+            }
+            return nil
+        }
     }
 
     func xrayAddSubscription(url: String, name: String, interval: TimeInterval) {
@@ -234,6 +398,23 @@ extension AppDelegate {
                 // The manager stores the message per subscription; the card shows it.
                 return nil
             }
+        }
+    }
+
+    func refreshAllXraySubscriptions() {
+        let manager = xrayManager
+        performXrayWork {
+            let ids = manager.data.subscriptions.map(\.id)
+            guard !ids.isEmpty else { return nil }
+            var updated = 0
+            for id in ids {
+                if (try? manager.refreshSubscription(id: id)) != nil { updated += 1 }
+            }
+            if updated == 0 { return nil }
+            if updated == ids.count {
+                return "Updated \(updated) subscription\(updated == 1 ? "" : "s")"
+            }
+            return "Updated \(updated) of \(ids.count) subscriptions"
         }
     }
 
@@ -340,6 +521,11 @@ extension AppDelegate {
         }
     }
 
+    func pingXrayFavorites() {
+        xrayManager.pingFavorites()
+        refreshPingDashboardFields()
+    }
+
     func xrayPingAll() {
         xrayManager.pingAllProfiles()
         refreshPingDashboardFields()
@@ -356,11 +542,14 @@ extension AppDelegate {
     }
 
     private func refreshPingDashboardFields() {
-        guard let dashboard else { return }
-        dashboard.model.xrayPingResults = xrayManager.pingResults
-        dashboard.model.xrayPresentation = xrayManager.presentation
-        dashboard.model.xrayActionError = nil
-        dashboard.model.xrayNotice = nil
+        if let dashboard {
+            dashboard.model.xrayData = xrayManager.data
+            dashboard.model.xrayPingResults = xrayManager.pingResults
+            dashboard.model.xrayPresentation = xrayManager.presentation
+            dashboard.model.xrayActionError = nil
+            dashboard.model.xrayNotice = nil
+        }
+        if !trackingMenu { rebuildMenu(status: currentStatus) }
     }
 
     func xraySetPingSettings(url: String, concurrency: Int) {
@@ -414,6 +603,50 @@ extension AppDelegate {
     @objc func selectXrayProfileFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         xraySelectConfig(id: id)
+    }
+
+    @objc func refreshXraySubscriptionMenuAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        xrayRefreshSubscription(id: id)
+    }
+
+    @objc func pingXraySubscriptionMenuAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        pingXraySubscription(id: id)
+    }
+
+    @objc func pingCurrentXrayMenuAction(_ sender: NSMenuItem) {
+        guard let id = xrayManager.data.selectedProfileID else { return }
+        xrayPingConfig(id: id)
+    }
+
+    @objc func pingFavoritesXrayMenuAction(_ sender: NSMenuItem) {
+        pingXrayFavorites()
+    }
+
+    @objc func pingAllXrayMenuAction(_ sender: NSMenuItem) {
+        xrayPingAll()
+    }
+
+    @objc func cancelXrayPingMenuAction(_ sender: NSMenuItem) {
+        xrayCancelPing()
+    }
+
+    @objc func refreshAllXraySubscriptionsMenuAction(_ sender: NSMenuItem) {
+        refreshAllXraySubscriptions()
+    }
+
+    @objc func importXrayFromClipboardMenuAction(_ sender: NSMenuItem) {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        xrayImportText(text)
+    }
+
+    @objc func toggleXrayAutoConnectMenuAction(_ sender: NSMenuItem) {
+        xraySetAutoConnect(!xrayManager.data.autoConnect)
+    }
+
+    @objc func toggleXraySendHWIDMenuAction(_ sender: NSMenuItem) {
+        xraySetSendHWID(!xrayManager.data.sendHWID)
     }
 
     @objc func showXrayDashboard(_ sender: Any?) {

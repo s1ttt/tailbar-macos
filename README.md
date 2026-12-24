@@ -26,18 +26,30 @@ Built for Apple Silicon and macOS 15 or later.
 
 ## What you get
 
-- A compact menu bar glyph of nine dots: the lit dots form a small bridge
-  when connected, add a top dot when an exit node carries your traffic (a
-  ring if it does not answer), show a ring in the middle on a health warning,
-  and build up dot by dot while connecting. All dots dim means disconnected.
+- A native-matched menu bar glyph: a classic `T` in a 3×3 dot matrix sized to
+  match official Tailscale. An exit node adds a crisp rounded-stroke `→`
+  arrow with a knockout halo; a health warning adds an exclamation badge; all
+  connect and switch transitions play a 16-frame crisp binary connecting
+  animation; all dots dim means disconnected.
 - A three-column window with Tailscale devices, search, exit nodes, account
   state, **Xray** profiles/subscriptions, settings, diagnostics, and the
-  Xray section.
-- A colored **top-left dot** on the menu bar glyph: amber means the
-  INCY/Happ app is running without a detected local proxy; green means a local
-  TCP listener is available. The Dock icon has a permanent green identity dot.
+  Xray section. The **Xray** tab uses calm tinted selection with a crisp accent
+  border, clickable per-row Ping, double-click connect/switch, a native
+  right-click context menu (`Connect`, `Ping`, `Favorite`, `Copy Share Link`,
+  `Copy Endpoint`, `Copy JSON Config`, `Remove`), grouped subscription cards
+  with 2-line headers and Ping Favorites, and a focused details pane.
+- A colored **top-left Xray status dot** on the menu bar glyph: green means
+  Xray is running, orange means starting, red means failed, hidden when Xray is
+  off. The Dock icon has a permanent green identity dot.
+- **Menu bar Xray control center:** compact native-scale `Tailbar` and `Xray`
+  toggle headers (`38×20 pt` switches, 34 pt height, full menu width) plus an
+  `Xray >` submenu with direct Favorites, per-subscription `Update` / `Ping
+  Subscription`, `Ping Current` / `Ping Favorites` / `Ping All`, `Update All
+  Subscriptions`, `Import from Clipboard`, and inline `Auto-connect Xray` /
+  `Send Device ID (HWID)` toggles. Long network warnings are truncated with the
+  full text in the tooltip.
 - **Sleep and wake** (on by default): Tailscale is stopped before the Mac
-  sleeps. After wake, Tailbar waits for Wi-Fi, INCY/Happ and (when active) the
+  sleeps. After wake, Tailbar waits for Wi-Fi and (when active) the built-in
   Xray TUN, then reconnects with the same exit node, so a lid close no longer
   breaks the network.
 - **Network health and repair** (on by default): if Wi-Fi is up but the
@@ -47,10 +59,9 @@ Built for Apple Silicon and macOS 15 or later.
   exit node. **Reconnect Tailscale** and **Repair Network** are also in the
   menu. An active Xray TUN is treated as a client tunnel (repair does not
   bounce Wi-Fi while it is up).
-- Automatic connection without a local proxy when none is detected. Tailbar's
-  single embedded background helper runs `tailscaled` with a detected HTTP
-  CONNECT proxy on `127.0.0.1:10808`, `:10809`, or `:10820` and falls back to no
-  local proxy when those listeners disappear.
+- Direct Tailscale connection: the embedded background helper runs
+  `tailscaled` directly with no external local proxy, while built-in Xray TUN
+  remains the optional outer tunnel.
 - **Built-in Xray-core v26.11.9:** VLESS (including REALITY and Vision), VMess,
   Trojan, Shadowsocks, Hysteria2, SOCKS5 and HTTP; TCP, WebSocket, gRPC,
   HTTPUpgrade and XHTTP transports; `geoip:` / `geosite:` routing with
@@ -110,20 +121,19 @@ Built for Apple Silicon and macOS 15 or later.
   ad-hoc community releases rely on the pinned GitHub repository over HTTPS and
   the release SHA-256 file; publisher authentication requires Developer ID
   signing/notarization.
-- The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet,
-  **INCY TUN + Tailscale exit node**, **Happ TUN + exit node** and Xray TUN
-  setups. The installer places this **one** embedded root helper as a single
-  LaunchDaemon (`app.tailbar.helperd`), which runs both supervised shell
-  workers as child processes and controls Xray over a root-owned Unix socket.
-  One helper background item appears in **System Settings → General → Login
-  Items & Extensions → Allow in Background** instead of the old two `.sh`
-  document icons.
+- The same helper includes the route/DNS watchdog for direct Wi-Fi/Ethernet
+  and built-in **Xray TUN** setups. The installer places this **one** embedded
+  root helper as a single LaunchDaemon (`app.tailbar.helperd`), which runs both
+  supervised shell workers as child processes and controls Xray over a
+  root-owned Unix socket. One helper background item appears in **System
+  Settings → General → Login Items & Extensions → Allow in Background** instead
+  of the old two `.sh` document icons.
 
-The top-left dot checks only a listener's TCP port. It does **not** verify
-proxy auth, CONNECT behavior, internet access, DNS privacy, or the route to an
-exit node.
+The top-left dot shows built-in Xray state only (green running, orange starting,
+red failed); it does not verify proxy auth, CONNECT behavior, internet access,
+DNS privacy, or the route to an exit node.
 
-**v0.12.2 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
+**v0.13.0 limitations:** TUIC is not supported; Clash YAML and sing-box JSON
 imports are not supported (share URIs and Xray JSON are); the app UI runs
 Xray in TUN mode and has no system proxy mode yet; imported raw Xray JSON
 configs can be pinged only when a single proxy outbound can be extracted.
@@ -164,7 +174,11 @@ still shown; v0.10.6 fixes in-app updates from a user-owned
 `/Applications/Tailbar.app` created by manual installers — the root helper now
 accepts a real non-root-owned existing app directory (still rejecting symlinks
 and non-directories) while keeping extracted/staged/helper root checks strict;
-v0.12.2 auto-recovers wedged exit nodes after sleep, probes faster after short
+v0.13.0 adds the menu bar Xray control center, the INCY-inspired Xray tab and
+the native-matched `T` matrix icon/animation with a top-left Xray status dot,
+and removes all legacy external Happ / INCY proxy and TUN code while preserving
+Direct `/1` routing, Xray TUN, LAN route restore and colliding `/25` subnet
+split-routes; v0.12.2 auto-recovers wedged exit nodes after sleep, probes faster after short
 sleep and display sleep, and flags an outdated root helper after manual DMG
 updates; v0.12.1 fixes colliding remote Tailscale subnet routes that overlap
 the local LAN by automatically splitting them into half-prefix routes through
@@ -187,14 +201,14 @@ cannot install v0.10.6+ in-app. The v0.10.2/v0.10.3 helper rejects the extracted
 `Tailbar.app` with `Downloaded Tailbar.app ... is not owned by root`; the
 v0.10.4/v0.10.5 helper rejects a user-owned existing bundle after a manual
 install with `Existing Tailbar.app at /Applications/Tailbar.app is not owned by
-root (changes rolled back)`. Install v0.12.2 once manually with the one-line
-`install-release.sh` command below (or `./install-release.sh --version 0.12.2`
+root (changes rolled back)`. Install v0.13.0 once manually with the one-line
+`install-release.sh` command below (or `./install-release.sh --version 0.13.0`
 / `./install.sh` from a source checkout). After that single manual install,
 future in-app updates work normally for both user-owned (manual install) and
 root-owned (in-app update) app bundles. For v0.10.4/v0.10.5 only, the
 alternative is to make the existing app root-owned first
 (`sudo chown -R root:wheel /Applications/Tailbar.app`) so the old helper can
-install the fix in-app; the one-time manual v0.12.2 install is recommended.
+install the fix in-app; the one-time manual v0.13.0 install is recommended.
 
 ### Manual DMG / ZIP install
 
@@ -237,8 +251,7 @@ flowchart LR
     Helper -->|child: tailscaled-wrapper.sh| Wrapper["bootstrap supervisor"]
     Helper -->|child: tailscale-watchdog.sh| Watchdog["route / DNS watchdog"]
     Helper -->|xray run| Xray["Xray TUN / proxy"]
-    Wrapper -->|starts with HTTP_PROXY if available| TS
-    Client["INCY / Happ<br/>optional subscription client"] -->|local HTTP CONNECT listener| Wrapper
+    Wrapper -->|starts directly| TS
     TS -->|tailnet / exit node| Net["Your tailnet"]
     TS -->|underlay through Xray TUN when Xray is on| Xray
     Xray --> Internet["Internet / proxy server"]
@@ -315,7 +328,7 @@ and signs the helper, Xray binary and app. Ad-hoc signing
 (`CODESIGN_IDENTITY=-`) is the default and is sufficient; pass
 `CODESIGN_IDENTITY="Developer ID Application: ..."` if you want a custom
 signature for distribution. Self-tests cover the app, Xray and in-app updater
-layers (719 passing checks in v0.12.2) without modifying routes, DNS, pf or VPN
+layers (757 passing checks in v0.13.0) without modifying routes, DNS, pf or VPN
 settings.
 
 `./install.sh` rebuilds, backs up an existing app bundle, installs

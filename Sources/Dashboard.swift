@@ -69,9 +69,7 @@ final class DashboardModel: ObservableObject {
     @Published var status: TSStatus?
     @Published var prefs: TSPrefs?
     @Published var busy = false
-    @Published var proxy = "Checking…"
     @Published var route = "Not checked"
-    @Published var transport = ClientTransportStatus()
     @Published var section = "Devices"
     @Published var query = ""
     @Published var selected: String?
@@ -139,14 +137,22 @@ final class DashboardModel: ObservableObject {
     var onXraySetSendHWID: ((Bool) -> Void)?
     var onXrayRefreshStatus: (() -> Void)?
     var onXrayPingAll: (() -> Void)?
+    var onXrayPingFavorites: (() -> Void)?
     var onXrayPingConfig: ((String) -> Void)?
+    var onXrayConnectConfig: ((String) -> Void)?
     var onXrayCancelPing: (() -> Void)?
     var onXraySetPingSettings: ((String, Int) -> Void)?
 
     var running: Bool { status?.backendState == "Running" && prefs?.LoggedOut != true }
     var healthWarnings: [String] {
-        visibleHealthWarnings(status?.health, localProxyActive: transport.proxyPort != nil)
+        status?.health ?? []
     }
+    var transport: TransportStatus {
+        let selectedID = xrayPresentation.configId ?? xrayData.selectedProfileID
+        let name = xrayPresentation.activeConfigName ?? xrayData.resolveConfig(id: selectedID)?.displayName
+        return TransportStatus(xrayState: xrayPresentation.state, activeServerName: name)
+    }
+    var showTransportStatus: Bool { xrayPresentation.state != .disabled }
     var canConnect: Bool { !busy && ["Running", "Stopped", "NeedsLogin"].contains(status?.backendState ?? "") }
     var stateTitle: String {
         if busy { return "Updating…" }
@@ -207,10 +213,41 @@ final class DashboardModel: ObservableObject {
     }
     func isFavorite(id: String) -> Bool { xrayData.isFavorite(id: id) }
     func toggleFavorite(id: String) { onXrayToggleFavorite?(id) }
+    func pingXrayFavorites() { onXrayPingFavorites?() }
+    /// Selects a server and makes it active: switches live when Xray is on,
+    /// otherwise starts Xray with that server.
+    func activateXrayServer(id: String) {
+        if let onXrayConnectConfig {
+            onXrayConnectConfig(id)
+        } else {
+            onXraySelectConfig?(id)
+            if !xrayPresentation.isOn && xrayPresentation.state != .starting {
+                onXrayToggle?()
+            }
+        }
+    }
     @discardableResult
     func copySubscriptionURL(_ subscription: XraySubscription) -> Bool {
         guard let url = xraySubscriptionCopyText(subscription) else { return false }
         copy(url)
+        return true
+    }
+    @discardableResult
+    func copyServerShareLink(for target: XrayConfigTarget) -> Bool {
+        guard let text = xrayServerShareText(target) else { return false }
+        copy(text)
+        return true
+    }
+    @discardableResult
+    func copyServerEndpoint(for target: XrayConfigTarget) -> Bool {
+        guard let text = xrayServerEndpointText(target) else { return false }
+        copy(text)
+        return true
+    }
+    @discardableResult
+    func copyServerJSONConfig(for target: XrayConfigTarget) -> Bool {
+        guard let text = xrayServerJSONConfigText(target) else { return false }
+        copy(text)
         return true
     }
     func chooseSection(_ name: String) { section = name; query = ""; selected = nil }
@@ -293,7 +330,9 @@ private struct DashboardView: View {
             if model.running, !model.healthWarnings.isEmpty {
                 warningBadge
             }
-            statusPill
+            if model.showTransportStatus {
+                statusPill
+            }
         }
         .padding(10)
         .background(.ultraThinMaterial)
@@ -358,13 +397,17 @@ private struct DashboardView: View {
                     .frame(width: 7, height: 7)
                     .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.transport.clientLine)
+                    Text(model.transport.statusLine)
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
-                    Text(model.transport.modeLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if model.transport.isXrayTunnel {
+                        Text(model.transport.activeServerDisplay == "None"
+                             ? "Built-in Xray"
+                             : model.transport.activeServerDisplay)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -380,10 +423,12 @@ private struct DashboardView: View {
     }
 
     private var transportDotColor: Color {
-        guard model.transport.checked else { return .secondary }
-        if model.transport.proxyPort != nil { return .green }
-        if !model.transport.runningClients.isEmpty { return .orange }
-        return .secondary
+        switch model.xrayPresentation.state {
+        case .running: return .green
+        case .starting: return .orange
+        case .failed: return .red
+        case .disabled: return .secondary
+        }
     }
 
     private var warningBadge: some View {
@@ -912,7 +957,9 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onXraySetSendHWID: ((Bool) -> Void)? { didSet { model.onXraySetSendHWID = onXraySetSendHWID } }
     var onXrayRefreshStatus: (() -> Void)? { didSet { model.onXrayRefreshStatus = onXrayRefreshStatus } }
     var onXrayPingAll: (() -> Void)? { didSet { model.onXrayPingAll = onXrayPingAll } }
+    var onXrayPingFavorites: (() -> Void)? { didSet { model.onXrayPingFavorites = onXrayPingFavorites } }
     var onXrayPingConfig: ((String) -> Void)? { didSet { model.onXrayPingConfig = onXrayPingConfig } }
+    var onXrayConnectConfig: ((String) -> Void)? { didSet { model.onXrayConnectConfig = onXrayConnectConfig } }
     var onXrayCancelPing: (() -> Void)? { didSet { model.onXrayCancelPing = onXrayCancelPing } }
     var onXraySetPingSettings: ((String, Int) -> Void)? { didSet { model.onXraySetPingSettings = onXraySetPingSettings } }
     var onOpenSettings: (() -> Void)?
@@ -940,8 +987,8 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func windowWillClose(_ notification: Notification) { onClose?() }
-    func update(status: TSStatus?, prefs: TSPrefs?, busy: Bool, proxy: String, route: String) {
-        model.status = status; model.prefs = prefs; model.busy = busy; model.proxy = proxy; model.route = route
+    func update(status: TSStatus?, prefs: TSPrefs?, busy: Bool, route: String) {
+        model.status = status; model.prefs = prefs; model.busy = busy; model.route = route
     }
     func showSettings() {
         if let onOpenSettings {

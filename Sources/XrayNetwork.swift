@@ -545,17 +545,6 @@ enum XrayTunDetector {
         }
         return nil
     }
-
-    static func isLegacyUnixTun(ifconfig: String, name: String) -> Bool {
-        let parsed = parseInterfaceAddresses(ifconfig: ifconfig)
-        guard let addresses = parsed[name], addresses.contains(where: { address in
-            if XrayIPAddress.isIPv4(address) {
-                return address.hasPrefix("198.18.") || address.hasPrefix("198.19.") || address.hasPrefix("169.254.10.")
-            }
-            return false
-        }) else { return false }
-        return true
-    }
 }
 
 // MARK: - Fail-closed pf anchor
@@ -573,8 +562,8 @@ enum XrayFirewallRules {
         lines.append("# Managed by TailbarHelper XrayNetworkGuard; do not edit.")
         lines.append("# Active while Xray TUN mode is enabled (fail-closed outer tunnel).")
         // Loopback must work in both directions: the helper's shell workers,
-        // Tailbar's local proxy probe (nc to 127.0.0.1) and local IPC/HTTP
-        // tools must never be blocked by fail-closed rules.
+        // Tailbar's local IPC/HTTP tools and other loopback clients must never
+        // be blocked by fail-closed rules.
         lines.append("pass in quick on lo0 all")
         lines.append("pass out quick on lo0 all")
         lines.append("pass out quick inet from any to 127.0.0.0/8")

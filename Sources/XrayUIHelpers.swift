@@ -83,6 +83,141 @@ enum XrayFormatting {
     }
 }
 
+// MARK: - Subscription row presentation helpers
+
+/// Compact auto-update tag shown in a subscription header (`12h`, `30m`).
+func xrayAutoUpdateShortLabel(_ seconds: TimeInterval) -> String {
+    let effective = XrayAutoUpdatePolicy.effectiveInterval(seconds)
+    if effective < 3600 { return "\(Int(effective / 60))m" }
+    return "\(Int(effective / 3600))h"
+}
+
+/// Second line of a subscription card header: traffic, expiry and update age.
+/// Returns nil when the subscription has neither metadata nor an update time.
+func xraySubscriptionMetaLine(for subscription: XraySubscription,
+                              now: Date = Date()) -> String? {
+    guard subscription.userInfo != nil || subscription.updatedAt != nil else { return nil }
+    var parts: [String] = []
+    if let traffic = XrayFormatting.trafficLine(for: subscription.userInfo) {
+        parts.append(traffic)
+    }
+    if let expiry = XrayFormatting.expiryLine(for: subscription.userInfo, now: now) {
+        parts.append(expiry)
+    }
+    parts.append(XrayFormatting.updatedLine(for: subscription.updatedAt, now: now))
+    return parts.joined(separator: " · ")
+}
+
+/// Lines shown in the contextual Subscription Info card for the selected server.
+func xraySubscriptionDetailLines(for subscription: XraySubscription,
+                                 now: Date = Date()) -> [String] {
+    var lines = XrayFormatting.summaryLines(for: subscription.userInfo, now: now)
+    lines.append(XrayFormatting.updatedLine(for: subscription.updatedAt, now: now))
+    return lines
+}
+
+/// Compact metadata line under a server row title: protocol, security/transport
+/// and endpoint (imported JSON configs omit the pass-through endpoint).
+func xrayRowMetadataLine(_ row: XrayServerRow) -> String {
+    if row.isImportedConfig {
+        return "\(row.protocolLabel) · \(row.securityTransport)"
+    }
+    return "\(row.protocolLabel) · \(row.securityTransport) · \(row.endpoint)"
+}
+
+// MARK: - Server copy helpers (shared by rows, menus and details)
+
+/// The share URI stored on a profile, trimmed, or nil when unavailable.
+func xrayServerShareText(_ target: XrayConfigTarget) -> String? {
+    switch target {
+    case .profile(let profile):
+        guard let uri = profile.sourceURI?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uri.isEmpty else { return nil }
+        return uri
+    case .importedConfig:
+        return nil
+    }
+}
+
+/// The `host:port` endpoint of a profile, or nil for pass-through JSON configs.
+func xrayServerEndpointText(_ target: XrayConfigTarget) -> String? {
+    switch target {
+    case .profile(let profile):
+        return xrayEndpointLabel(host: profile.host, port: profile.port)
+    case .importedConfig:
+        return nil
+    }
+}
+
+/// Generated Xray JSON for a profile, or the raw pass-through JSON for an
+/// imported config. Never logs or redacts: callers copy it to the pasteboard.
+func xrayServerJSONConfigText(_ target: XrayConfigTarget,
+                              options: XrayBuildOptions = XrayManager.makeBuildOptions()) -> String? {
+    switch target {
+    case .profile(let profile):
+        return try? XrayConfigBuilder.buildString(profile: profile, options: options)
+    case .importedConfig(let config):
+        return try? XrayConfigBuilder.buildString(importedConfig: config)
+    }
+}
+
+/// Subscription owning a profile or imported config, or nil for manual entries.
+func xrayServerSubscriptionID(_ target: XrayConfigTarget) -> String? {
+    switch target {
+    case .profile(let profile): return profile.subscriptionID
+    case .importedConfig(let config): return config.subscriptionID
+    }
+}
+
+// MARK: - Latency tone
+
+/// Pure latency buckets used for quick-ping pills and detail rows.
+enum XrayLatencyTone: Equatable {
+    case good
+    case fair
+    case slow
+    case bad
+    case neutral
+}
+
+func xrayLatencyTone(for result: XrayPingResult?) -> XrayLatencyTone {
+    guard let result else { return .neutral }
+    switch result.state {
+    case .success:
+        guard let latency = result.latencyMs else { return .good }
+        if latency < 120 { return .good }
+        if latency < 250 { return .fair }
+        if latency <= 500 { return .slow }
+        return .bad
+    case .failure:
+        return .bad
+    case .pending, .cancelled:
+        return .neutral
+    }
+}
+
+/// Text inside the quick-ping pill. Failures/cancellations read as `n/a`.
+func xrayLatencyPillLabel(for result: XrayPingResult?) -> String {
+    guard let result else { return "n/a" }
+    switch result.state {
+    case .success:
+        if let latency = result.latencyMs { return "\(latency) ms" }
+        return "OK"
+    case .failure, .cancelled:
+        return "n/a"
+    case .pending:
+        return "…"
+    }
+}
+
+/// Relative age of a ping result (e.g. `just now`, `3m ago`).
+func xrayPingAgeLabel(for date: Date?, now: Date = Date()) -> String? {
+    guard let date else { return nil }
+    let elapsed = max(0, now.timeIntervalSince(date))
+    if elapsed < 60 { return "just now" }
+    return "\(XrayFormatting.duration(elapsed)) ago"
+}
+
 // MARK: - Subscription auto-update policy
 
 enum XrayAutoUpdatePolicy {
@@ -349,6 +484,56 @@ func xrayOrderedSubscriptions(_ subscriptions: [XraySubscription]) -> [XraySubsc
 func xraySubscriptionTargetIDs(from data: XrayStoreData, subscriptionID: String) -> [String] {
     guard let subscription = data.subscriptions.first(where: { $0.id == subscriptionID }) else { return [] }
     return subscription.profiles.map(\.id) + subscription.importedConfigs.map(\.id)
+}
+
+/// IDs of favorited profiles/configs that still exist in the store, in
+/// favorite order, used by the menu bar's "Ping Favorites" action.
+func xrayFavoritePingTargets(from data: XrayStoreData) -> [String] {
+    let existing = Set(data.allProfiles.map(\.id) + data.allImportedConfigs.map(\.id))
+    var seen = Set<String>()
+    return data.favoriteProfileIDs.filter { existing.contains($0) && seen.insert($0).inserted }
+}
+
+// MARK: - Menu bar header helpers
+
+/// Collapses whitespace/newlines to a single line and truncates long values
+/// with an ellipsis so menu bar headers and items stay compact.
+func xrayMenuTruncatedText(_ text: String, maxLength: Int) -> String {
+    let singleLine = text
+        .split(whereSeparator: \.isNewline)
+        .joined(separator: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard maxLength > 1, singleLine.count > maxLength else { return singleLine }
+    return String(singleLine.prefix(maxLength - 1)) + "…"
+}
+
+/// Subtitle for the big Xray header row directly beneath Tailbar in the
+/// status menu. Pure and deterministic for self-tests.
+func xrayMenuHeaderSubtitle(presentation: XrayPresentation,
+                            activeName: String?,
+                            pingResult: XrayPingResult?) -> String {
+    let trimmedName = activeName?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let name = trimmedName.isEmpty ? "" : xrayMenuTruncatedText(trimmedName, maxLength: 32)
+    switch presentation.state {
+    case .running:
+        var parts = ["Running"]
+        if !name.isEmpty { parts.append(name) }
+        if let pingResult {
+            parts.append(XrayPingFormatting.shortLabel(for: pingResult))
+        }
+        return parts.joined(separator: " · ")
+    case .starting:
+        return name.isEmpty ? "Starting…" : "Starting… · \(name)"
+    case .failed:
+        let rawError = presentation.lastError?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let shortError = rawError.isEmpty ? "" : xrayMenuTruncatedText(rawError, maxLength: 34)
+        let detail = !shortError.isEmpty ? shortError : name
+        return detail.isEmpty ? "Failed" : "Failed · \(detail)"
+    case .disabled:
+        return name.isEmpty ? "Off · No server selected" : "Off · \(name)"
+    }
 }
 
 /// The URL copied by the subscription menu's Copy URL action, or nil when no
