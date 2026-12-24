@@ -11,6 +11,20 @@ private enum XrayDashboardSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+private enum XrayPalette {
+    static let favorite = Color(red: 0.95, green: 0.70, blue: 0.10)
+}
+
+private func xrayLatencyColor(_ tone: XrayLatencyTone) -> Color {
+    switch tone {
+    case .good: return .green
+    case .fair: return .accentColor
+    case .slow: return .orange
+    case .bad: return .red
+    case .neutral: return .secondary
+    }
+}
+
 private struct XrayCardSurface: ViewModifier {
     var cornerRadius: CGFloat = 10
 
@@ -252,7 +266,7 @@ struct XrayListView: View {
 
     private var serverList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if model.xraySections.isEmpty {
                     Text(hasAnyConfigs ? "No matching servers" : "No Xray servers yet")
                         .font(.system(size: 12))
@@ -272,93 +286,171 @@ struct XrayListView: View {
 
     private func sectionView(_ section: XrayServerSection) -> some View {
         let collapsed = model.xrayCollapsedSubscriptions.contains(section.id)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 0) {
             sectionHeader(section, collapsed: collapsed)
-            if !collapsed {
-                ForEach(section.rows) { row in
-                    serverButton(row)
-                        .id("\(section.id)::\(row.id)")
+            if !collapsed && !section.rows.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(section.rows.enumerated()), id: \.element.id) { item in
+                        if item.offset > 0 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.07))
+                                .frame(height: 0.5)
+                                .padding(.horizontal, 10)
+                        }
+                        XrayServerRowView(model: model, row: item.element)
+                            .padding(.horizontal, 5)
+                    }
+                }
+                .padding(.bottom, 5)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .xrayCard(cornerRadius: 10)
+    }
+
+    @ViewBuilder
+    private func sectionHeader(_ section: XrayServerSection, collapsed: Bool) -> some View {
+        if section.isFavorites {
+            HStack(spacing: 4) {
+                Button { toggleSection(section.id) } label: {
+                    HStack(spacing: 6) {
+                        sectionChevron(collapsed)
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(XrayPalette.favorite)
+                        Text(section.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        countBadge(section.rows.count)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(section.title)")
+
+                Button { model.pingXrayFavorites() } label: {
+                    Image(systemName: "bolt")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .disabled(model.xrayPresentation.isPinging)
+                .help("Ping favorites")
+                .accessibilityLabel("Ping favorites")
+                .fixedSize()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        } else if let subscription = section.subscription {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Button { toggleSection(section.id) } label: {
+                        HStack(spacing: 6) {
+                            sectionChevron(collapsed)
+                            if subscription.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .help("Pinned to top")
+                            }
+                            Text(section.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                            countBadge(section.rows.count)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(section.title)")
+
+                    HStack(spacing: 2) {
+                        if subscription.isAutoUpdateEnabled {
+                            Text(xrayAutoUpdateShortLabel(subscription.updateInterval))
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .help("Auto-updates every \(XrayAutoUpdatePolicy.intervalLabel(subscription.updateInterval))")
+                        }
+                        Button { model.onXrayRefreshSubscription?(subscription.id) } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Update \(subscription.name)")
+                        .accessibilityLabel("Update \(subscription.name)")
+
+                        Button { model.onXrayPingSubscription?(subscription.id) } label: {
+                            Image(systemName: "bolt")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .disabled(model.xrayPresentation.isPinging)
+                        .help("Ping servers in \(subscription.name)")
+                        .accessibilityLabel("Ping \(subscription.name)")
+
+                        subscriptionActionsMenu(subscription)
+                    }
+                    .fixedSize()
+                }
+                if let meta = xraySubscriptionMetaLine(for: subscription) {
+                    Text(meta)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 16)
+                        .help(meta)
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        } else {
+            HStack(spacing: 4) {
+                Button { toggleSection(section.id) } label: {
+                    HStack(spacing: 6) {
+                        sectionChevron(collapsed)
+                        Text(section.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        countBadge(section.rows.count)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(section.title)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
         }
     }
 
-    private func sectionHeader(_ section: XrayServerSection, collapsed: Bool) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                toggleSection(section.id)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 10)
-                    if section.isFavorites {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(XrayFavoriteButton.starColor)
-                    } else if section.subscription?.isPinned == true {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .help("Pinned to top")
-                    }
-                    Text(section.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text("\(section.rows.count)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
-                    if let subscription = section.subscription,
-                       let summary = sectionSummary(subscription) {
-                        Text(summary)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(section.title)")
+    private func sectionChevron(_ collapsed: Bool) -> some View {
+        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 10)
+    }
 
-            Spacer(minLength: 4)
-
-            if let subscription = section.subscription {
-                HStack(spacing: 2) {
-                    Button { model.onXrayRefreshSubscription?(subscription.id) } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .help("Update \(subscription.name)")
-                    .accessibilityLabel("Update \(subscription.name)")
-
-                    Button { model.onXrayPingSubscription?(subscription.id) } label: {
-                        Image(systemName: "speedometer")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .disabled(model.xrayPresentation.isPinging)
-                    .help("Ping servers in \(subscription.name)")
-                    .accessibilityLabel("Ping \(subscription.name)")
-
-                    subscriptionActionsMenu(subscription)
-                }
-            }
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 4)
+    private func countBadge(_ count: Int) -> some View {
+        Text("\(count)")
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.primary.opacity(0.07), in: Capsule())
     }
 
     private func subscriptionActionsMenu(_ subscription: XraySubscription) -> some View {
@@ -422,17 +514,6 @@ struct XrayListView: View {
         .accessibilityLabel("\(subscription.name) actions")
     }
 
-    private func sectionSummary(_ subscription: XraySubscription) -> String? {
-        var parts: [String] = [XrayFormatting.updatedLine(for: subscription.updatedAt)]
-        if let traffic = XrayFormatting.trafficLine(for: subscription.userInfo) {
-            parts.append(traffic)
-        }
-        if let expiry = XrayFormatting.expiryLine(for: subscription.userInfo) {
-            parts.append(expiry)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     private func toggleSection(_ id: String) {
         if model.xrayCollapsedSubscriptions.contains(id) {
             model.xrayCollapsedSubscriptions.remove(id)
@@ -440,129 +521,192 @@ struct XrayListView: View {
             model.xrayCollapsedSubscriptions.insert(id)
         }
     }
-
-    private func serverButton(_ row: XrayServerRow) -> some View {
-        let selected = model.xrayData.selectedProfileID == row.id
-        let active = model.xrayActiveConfigID == row.id
-        let favorite = model.isFavorite(id: row.id)
-        return HStack(spacing: 2) {
-            Button {
-                model.onXraySelectConfig?(row.id)
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(dotColor(active: active, selected: selected))
-                            .frame(width: 7, height: 7)
-                        Text(row.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let result = row.pingResult {
-                            pingPill(result, selected: selected)
-                        }
-                        if active {
-                            activeBadge(selected: selected)
-                        }
-                    }
-                    Text("\(row.protocolLabel) · \(row.endpoint)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
-                        .lineLimit(1)
-                        .padding(.leading, 13)
-                }
-                .padding(.leading, DashboardMetrics.listRowHorizontalPadding)
-                .padding(.trailing, 2)
-                .padding(.vertical, DashboardMetrics.listRowVerticalPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(row.name), \(row.protocolLabel), \(row.endpoint), \(row.securityTransport), ping \(XrayPingFormatting.label(for: row.pingResult))")
-
-            XrayFavoriteButton(isFavorite: favorite, selected: selected) {
-                model.toggleFavorite(id: row.id)
-            }
-            .help(favorite ? "Remove \(row.name) from Favorites" : "Add \(row.name) to Favorites")
-            .accessibilityLabel(favorite ? "Remove \(row.name) from Favorites" : "Add \(row.name) to Favorites")
-            .padding(.trailing, 4)
-        }
-        .background(selected ? Color.accentColor : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7))
-    }
-
-    private func dotColor(active: Bool, selected: Bool) -> Color {
-        if active { return .green }
-        return selected ? Color.white.opacity(0.65) : Color.secondary.opacity(0.35)
-    }
-
-    private func pingPill(_ result: XrayPingResult, selected: Bool) -> some View {
-        let color = pingColor(result, selected: selected)
-        return Text(XrayPingFormatting.shortLabel(for: result))
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(color.opacity(selected ? 0.18 : 0.12), in: Capsule())
-            .help(XrayPingFormatting.label(for: result))
-    }
-
-    private func pingColor(_ result: XrayPingResult, selected: Bool) -> Color {
-        if selected { return .white }
-        switch result.state {
-        case .success: return .green
-        case .pending: return .orange
-        case .failure: return .red
-        case .cancelled: return .secondary
-        }
-    }
-
-    private func activeBadge(selected: Bool) -> some View {
-        Text("Active")
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(selected ? Color.white : Color.green)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(selected ? Color.white.opacity(0.2) : Color.green.opacity(0.12),
-                        in: Capsule())
-    }
 }
 
 private final class XrayHoverState: ObservableObject {
     @Published var hovering = false
 }
 
-/// Compact star toggle used in server rows and the details header. Keeps its
-/// hover state in an ObservableObject so no SwiftUI macro-backed `@State` is
-/// required on this toolchain.
-private struct XrayFavoriteButton: View {
-    static let starColor = Color(red: 0.95, green: 0.70, blue: 0.10)
-
-    let isFavorite: Bool
-    var selected = false
-    let action: () -> Void
+private struct XrayServerRowView: View {
+    @ObservedObject var model: DashboardModel
+    let row: XrayServerRow
     @StateObject private var hover = XrayHoverState()
 
+    private var selected: Bool { model.xrayData.selectedProfileID == row.id }
+    private var active: Bool { model.xrayActiveConfigID == row.id }
+    private var favorite: Bool { model.isFavorite(id: row.id) }
+    private var pingResult: XrayPingResult? { model.xrayPingResults[row.id] ?? row.pingResult }
+    private var target: XrayConfigTarget? { model.xrayData.resolveConfig(id: row.id) }
+    private var shareText: String? { target.flatMap(xrayServerShareText) }
+    private var endpointText: String? { target.flatMap(xrayServerEndpointText) }
+
     var body: some View {
-        Button(action: action) {
-            Image(systemName: isFavorite ? "star.fill" : "star")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(foreground)
-                .frame(width: 22, height: 22)
-                .background(hover.hovering ? Color.primary.opacity(selected ? 0.16 : 0.07) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5))
+        HStack(spacing: 6) {
+            rowContent
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    model.activateXrayServer(id: row.id)
+                }
+                .onTapGesture(count: 1) {
+                    model.onXraySelectConfig?(row.id)
+                }
+            quickPingControl
         }
-        .buttonStyle(.plain)
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .padding(.vertical, DashboardMetrics.listRowVerticalPadding)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(selected ? Color.accentColor.opacity(0.14)
+                               : (hover.hovering ? Color.primary.opacity(0.035) : Color.clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.2)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 7))
         .onHover { hover.hovering = $0 }
+        .contextMenu { contextMenu }
     }
 
-    private var foreground: Color {
-        if isFavorite { return Self.starColor }
-        if selected { return Color.white.opacity(hover.hovering ? 0.95 : 0.65) }
-        return hover.hovering ? Color.primary.opacity(0.78) : Color.secondary.opacity(0.68)
+    private var rowContent: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(row.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                    if favorite {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(XrayPalette.favorite)
+                            .help("Favorite")
+                            .accessibilityLabel("Favorite")
+                    }
+                    if active {
+                        activeBadge
+                    }
+                }
+                Text(xrayRowMetadataLine(row))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var dotColor: Color {
+        if active { return .green }
+        return selected ? Color.accentColor : Color.secondary.opacity(0.35)
+    }
+
+    private var activeBadge: some View {
+        Text("Active")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Color.green)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.green.opacity(0.12), in: Capsule())
+    }
+
+    @ViewBuilder
+    private var quickPingControl: some View {
+        if let result = pingResult, result.state == .pending {
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 24, height: 22)
+                .help("Pinging \(row.name)…")
+                .accessibilityLabel("Pinging \(row.name)")
+                .fixedSize()
+        } else if let result = pingResult {
+            let color = xrayLatencyColor(xrayLatencyTone(for: result))
+            Button { model.onXrayPingConfig?(row.id) } label: {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 5, height: 5)
+                    Text(xrayLatencyPillLabel(for: result))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(color)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(color.opacity(0.12), in: Capsule())
+                .overlay(Capsule().strokeBorder(color.opacity(0.25)))
+                .frame(minWidth: 24, minHeight: 22)
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .help("Ping \(row.name) — \(XrayPingFormatting.label(for: result))")
+            .accessibilityLabel("Ping \(row.name), \(XrayPingFormatting.label(for: result))")
+            .fixedSize()
+        } else {
+            Button { model.onXrayPingConfig?(row.id) } label: {
+                Image(systemName: "bolt")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Ping \(row.name)")
+            .accessibilityLabel("Ping \(row.name)")
+            .fixedSize()
+        }
+    }
+
+    private var contextConnectTitle: String {
+        if active && model.xrayPresentation.isOn { return "Disconnect" }
+        return model.xrayPresentation.isOn ? "Use Server" : "Connect"
+    }
+
+    private func performContextConnect() {
+        if active && model.xrayPresentation.isOn {
+            model.onXrayToggle?()
+        } else {
+            model.activateXrayServer(id: row.id)
+        }
+    }
+
+    @ViewBuilder
+    private var contextMenu: some View {
+        Button(contextConnectTitle) { performContextConnect() }
+        Button("Ping Server") { model.onXrayPingConfig?(row.id) }
+        Divider()
+        Button(favorite ? "Remove from Favorites" : "Add to Favorites") {
+            model.toggleFavorite(id: row.id)
+        }
+        Divider()
+        Button("Copy Share Link") {
+            guard let target else { return }
+            _ = model.copyServerShareLink(for: target)
+        }
+        .disabled(shareText == nil)
+        Button("Copy Endpoint") {
+            guard let target else { return }
+            _ = model.copyServerEndpoint(for: target)
+        }
+        .disabled(endpointText == nil)
+        Button("Copy JSON Config") {
+            guard let target else { return }
+            _ = model.copyServerJSONConfig(for: target)
+        }
+        .disabled(target == nil)
+        if row.subscriptionID == nil {
+            Divider()
+            Button("Remove", role: .destructive) {
+                model.onXrayRemoveManualConfig?(row.id)
+            }
+        }
     }
 }
 
@@ -579,7 +723,6 @@ struct XrayDetailsView: View {
                 } else {
                     emptyState
                 }
-                subscriptionsSection
             }
             .padding(DashboardMetrics.detailsPadding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -589,56 +732,154 @@ struct XrayDetailsView: View {
     // MARK: Selected server
 
     private func selectedSection(_ target: XrayConfigTarget) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            selectedHeader(target)
+        let active = model.xrayActiveConfigID == target.id
+        return VStack(alignment: .leading, spacing: 14) {
+            selectedHeader(target, active: active)
+            actionBar(target, active: active)
             serverDetailsCard(target)
+            if let subscription = subscription(for: target) {
+                subscriptionInfoCard(subscription)
+            }
         }
     }
 
-    private func selectedHeader(_ target: XrayConfigTarget) -> some View {
-        let active = model.xrayActiveConfigID == target.id
-        return HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(target.displayName)
-                    .font(.system(size: 20, weight: .semibold))
-                    .lineLimit(2)
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(active ? Color.green : Color.secondary.opacity(0.5))
-                        .frame(width: 6, height: 6)
-                    Text(active ? "Active" : "Selected")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(active ? Color.green : Color.secondary)
-                }
+    private func selectedHeader(_ target: XrayConfigTarget, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(target.displayName)
+                .font(.system(size: 19, weight: .semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(active ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 6, height: 6)
+                Text(active ? "Active" : "Selected")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(active ? Color.green : Color.secondary)
             }
-            Spacer(minLength: 8)
-            actionBar(target, active: active)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func actionBar(_ target: XrayConfigTarget, active: Bool) -> some View {
         let favorite = model.isFavorite(id: target.id)
-        return HStack(spacing: 8) {
-            XrayFavoriteButton(isFavorite: favorite, action: {
-                model.toggleFavorite(id: target.id)
-            })
-            .help(favorite ? "Remove from Favorites" : "Add to Favorites")
-            .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-            Button(primaryActionTitle(active: active)) {
-                performPrimaryAction(target, active: active)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            Button("Ping") { model.onXrayPingConfig?(target.id) }
-                .controlSize(.small)
-                .disabled(model.xrayPingResults[target.id]?.state == .pending)
-                .help("Ping this server through its Xray outbound")
+        return ViewThatFits(in: .horizontal) {
+            fullActionBar(target, active: active, favorite: favorite)
+            compactActionBar(target, active: active, favorite: favorite)
+        }
+    }
+
+    private func primaryActionButton(_ target: XrayConfigTarget, active: Bool) -> some View {
+        Button(primaryActionTitle(active: active)) {
+            performPrimaryAction(target, active: active)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private func fullActionBar(_ target: XrayConfigTarget, active: Bool, favorite: Bool) -> some View {
+        HStack(spacing: 8) {
+            primaryActionButton(target, active: active)
+            pingButton(target, compact: false)
+            favoriteButton(target, favorite: favorite, compact: false)
+            copyMenu(target, compact: false)
             if isManual(target) {
-                Button("Remove") { model.onXrayRemoveManualConfig?(target.id) }
-                    .controlSize(.small)
-                    .help("Remove this imported server")
+                removeButton(target, compact: false)
             }
         }
+    }
+
+    private func compactActionBar(_ target: XrayConfigTarget, active: Bool, favorite: Bool) -> some View {
+        HStack(spacing: 6) {
+            primaryActionButton(target, active: active)
+            pingButton(target, compact: true)
+            favoriteButton(target, favorite: favorite, compact: true)
+            copyMenu(target, compact: true)
+            if isManual(target) {
+                removeButton(target, compact: true)
+            }
+        }
+    }
+
+    private func pingButton(_ target: XrayConfigTarget, compact: Bool) -> some View {
+        Button { model.onXrayPingConfig?(target.id) } label: {
+            if compact {
+                Image(systemName: "bolt")
+            } else {
+                Label("Ping", systemImage: "bolt")
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(model.xrayPingResults[target.id]?.state == .pending)
+        .help("Ping this server through its Xray outbound")
+        .fixedSize()
+    }
+
+    private func favoriteButton(_ target: XrayConfigTarget, favorite: Bool, compact: Bool) -> some View {
+        Button {
+            model.toggleFavorite(id: target.id)
+        } label: {
+            if compact {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .foregroundStyle(favorite ? XrayPalette.favorite : Color.primary)
+            } else {
+                Label(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? "star.fill" : "star")
+                    .foregroundStyle(favorite ? XrayPalette.favorite : Color.primary)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(favorite ? "Remove from Favorites" : "Add to Favorites")
+        .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+        .fixedSize()
+    }
+
+    private func copyMenu(_ target: XrayConfigTarget, compact: Bool) -> some View {
+        let share = xrayServerShareText(target)
+        let endpoint = xrayServerEndpointText(target)
+        return Menu {
+            Button("Copy Share Link") {
+                if let share { model.copy(share) }
+            }
+            .disabled(share == nil)
+            Button("Copy Endpoint") {
+                if let endpoint { model.copy(endpoint) }
+            }
+            .disabled(endpoint == nil)
+            Divider()
+            Button("Copy JSON Config") {
+                _ = model.copyServerJSONConfig(for: target)
+            }
+        } label: {
+            if compact {
+                Image(systemName: "doc.on.doc")
+            } else {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .help("Copy share link, endpoint or JSON config")
+        .accessibilityLabel("Copy server details")
+    }
+
+    private func removeButton(_ target: XrayConfigTarget, compact: Bool) -> some View {
+        Button(role: .destructive) {
+            model.onXrayRemoveManualConfig?(target.id)
+        } label: {
+            if compact {
+                Image(systemName: "trash")
+            } else {
+                Text("Remove")
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Remove this imported server")
+        .fixedSize()
     }
 
     private func primaryActionTitle(active: Bool) -> String {
@@ -649,24 +890,19 @@ struct XrayDetailsView: View {
     private func performPrimaryAction(_ target: XrayConfigTarget, active: Bool) {
         if active {
             model.onXrayToggle?()
-        } else if model.xrayPresentation.isOn {
-            model.onXraySelectConfig?(target.id)
         } else {
-            model.onXrayToggle?()
+            model.activateXrayServer(id: target.id)
         }
     }
 
     private func isManual(_ target: XrayConfigTarget) -> Bool {
-        switch target {
-        case .profile(let profile): return profile.subscriptionID == nil
-        case .importedConfig(let config): return config.subscriptionID == nil
-        }
+        xrayServerSubscriptionID(target) == nil
     }
 
     // MARK: Server details
 
     private func serverDetailsCard(_ target: XrayConfigTarget) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionLabel("Server Details")
             VStack(alignment: .leading, spacing: 0) {
                 switch target {
@@ -674,18 +910,18 @@ struct XrayDetailsView: View {
                     let endpoint = xrayEndpointLabel(host: profile.host, port: profile.port)
                     detailRow("Protocol", xrayProtocolLabel(profile.protocol))
                     rowDivider
-                    detailRow("Endpoint", endpoint, monospaced: true, copyValue: endpoint)
-                    rowDivider
                     detailRow("Security · Transport",
                               "\(xraySecurityLabel(profile.security)) · \(xrayTransportLabel(profile.transport.type))")
                     rowDivider
-                    detailRow("Subscription", model.xrayData.subscriptionName(for: profile.subscriptionID))
+                    detailRow("Endpoint", endpoint, monospaced: true, copyValue: endpoint)
+                    rowDivider
+                    detailRow("Subscription", subscriptionLabel(for: profile.subscriptionID))
                     if !profile.tags.isEmpty {
                         rowDivider
                         detailRow("Tags", profile.tags.joined(separator: ", "))
                     }
                     rowDivider
-                    latencyRow(target)
+                    latencyDetailRow(target)
                 case .importedConfig(let config):
                     detailRow("Protocol", "Imported JSON")
                     rowDivider
@@ -693,13 +929,13 @@ struct XrayDetailsView: View {
                     rowDivider
                     detailRow("Config", config.isFullConfig ? "Full JSON config" : "Partial JSON config")
                     rowDivider
-                    detailRow("Subscription", model.xrayData.subscriptionName(for: config.subscriptionID))
+                    detailRow("Subscription", subscriptionLabel(for: config.subscriptionID))
                     if !config.tags.isEmpty {
                         rowDivider
                         detailRow("Tags", config.tags.joined(separator: ", "))
                     }
                     rowDivider
-                    latencyRow(target)
+                    latencyDetailRow(target)
                 }
             }
             .padding(.horizontal, DashboardMetrics.cardPadding)
@@ -707,6 +943,11 @@ struct XrayDetailsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .xrayCard()
         }
+    }
+
+    private func subscriptionLabel(for subscriptionID: String?) -> String {
+        guard let subscriptionID else { return "Imported" }
+        return model.xrayData.subscriptionName(for: subscriptionID)
     }
 
     private var rowDivider: some View {
@@ -741,33 +982,108 @@ struct XrayDetailsView: View {
         .padding(.vertical, 6)
     }
 
-    private func latencyRow(_ target: XrayConfigTarget) -> some View {
+    private func latencyDetailRow(_ target: XrayConfigTarget) -> some View {
         let result = model.xrayPingResults[target.id]
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let tone = xrayLatencyTone(for: result)
+        let color = xrayLatencyColor(tone)
+        let age = xrayPingAgeLabel(for: result?.testedAt)
+        return HStack(alignment: .center, spacing: 8) {
             Text("Latency")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .frame(width: 112, alignment: .leading)
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
             Text(XrayPingFormatting.label(for: result))
                 .font(.system(size: 12,
                               weight: .medium,
                               design: result?.state == .success ? .monospaced : .default))
-                .foregroundStyle(latencyColor(result))
+                .foregroundStyle(color)
                 .textSelection(.enabled)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
+            if let age {
+                Text("· \(age)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 6)
+        .help(XrayPingFormatting.label(for: result))
     }
 
-    private func latencyColor(_ result: XrayPingResult?) -> Color {
-        guard let result else { return .secondary }
-        switch result.state {
-        case .success: return .green
-        case .pending: return .orange
-        case .failure: return .red
-        case .cancelled: return .secondary
+    // MARK: Subscription info (contextual to selected server)
+
+    private func subscription(for target: XrayConfigTarget) -> XraySubscription? {
+        guard let id = xrayServerSubscriptionID(target) else { return nil }
+        return model.xrayData.subscriptions.first { $0.id == id }
+    }
+
+    private func subscriptionInfoCard(_ subscription: XraySubscription) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Subscription Info")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    if subscription.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .help("Pinned to top")
+                    }
+                    Text(subscription.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if subscription.isAutoUpdateEnabled {
+                        Text(xrayAutoUpdateShortLabel(subscription.updateInterval))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .help("Auto-updates every \(XrayAutoUpdatePolicy.intervalLabel(subscription.updateInterval))")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(xraySubscriptionDetailLines(for: subscription), id: \.self) { line in
+                        Text(line)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                if subscription.skippedEntries > 0 {
+                    Text("Skipped \(subscription.skippedEntries) invalid entr\(subscription.skippedEntries == 1 ? "y" : "ies")")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+                if let error = model.xraySubscriptionErrors[subscription.id] {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                HStack(spacing: 8) {
+                    Button("Refresh") { model.onXrayRefreshSubscription?(subscription.id) }
+                        .controlSize(.small)
+                    Button("Copy URL") { _ = model.copySubscriptionURL(subscription) }
+                        .controlSize(.small)
+                        .disabled(xraySubscriptionCopyText(subscription) == nil)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(DashboardMetrics.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .xrayCard()
         }
     }
 
@@ -793,111 +1109,6 @@ struct XrayDetailsView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
-    }
-
-    // MARK: Subscriptions
-
-    private var subscriptionsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                sectionLabel("Subscriptions")
-                Spacer(minLength: 6)
-                Button { model.xraySheet = XrayDashboardSheet.addSubscription.rawValue } label: {
-                    Label("Add", systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .accessibilityLabel("Add subscription")
-            }
-            if model.xrayData.subscriptions.isEmpty {
-                Text("No subscriptions yet")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 2)
-            }
-            ForEach(xrayOrderedSubscriptions(model.xrayData.subscriptions)) { subscription in
-                subscriptionCard(subscription)
-            }
-        }
-    }
-
-    private func subscriptionCard(_ subscription: XraySubscription) -> some View {
-        let itemCount = subscription.profiles.count + subscription.importedConfigs.count
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if subscription.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .help("Pinned to top")
-                }
-                Text(subscription.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text("\(itemCount)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.primary.opacity(0.07), in: Capsule())
-                    .help("\(itemCount) item\(itemCount == 1 ? "" : "s")")
-                Spacer(minLength: 0)
-                Text(XrayFormatting.updatedLine(for: subscription.updatedAt))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            ForEach(XrayFormatting.summaryLines(for: subscription.userInfo), id: \.self) { line in
-                Text(line)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if subscription.userInfo == nil {
-                Text("No traffic or expiry metadata")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            if subscription.skippedEntries > 0 {
-                Text("Skipped \(subscription.skippedEntries) invalid entr\(subscription.skippedEntries == 1 ? "y" : "ies")")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-            }
-            if let error = model.xraySubscriptionErrors[subscription.id] {
-                Text(error)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-            }
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(XrayAutoUpdatePolicy.intervalOptions, id: \.self) { interval in
-                        Button(XrayAutoUpdatePolicy.intervalLabel(interval)) {
-                            model.onXraySetSubscriptionInterval?(subscription.id, interval)
-                        }
-                    }
-                } label: {
-                    Text(subscription.isAutoUpdateEnabled
-                         ? "Every \(XrayAutoUpdatePolicy.intervalLabel(subscription.updateInterval))"
-                         : "Manual")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Auto-update interval")
-                Spacer(minLength: 0)
-                Button("Refresh") { model.onXrayRefreshSubscription?(subscription.id) }
-                Button("Remove") { model.onXrayRemoveSubscription?(subscription.id) }
-            }
-            .controlSize(.small)
-        }
-        .padding(DashboardMetrics.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .xrayCard()
     }
 
     private func sectionLabel(_ title: String) -> some View {

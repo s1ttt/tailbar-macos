@@ -343,7 +343,7 @@ private struct GeneralSettingsView: View {
                             .fixedSize()
                             .disabled(!model.running || model.busy)
                     }
-                    PreferenceFootnote("For INCY / Happ setups that keep the VPN on during sleep. Tailscale stops before sleep so its routes cannot trap the client's own connection, then starts again once Wi-Fi and INCY / Happ are back. The exit node is kept.")
+                    PreferenceFootnote("Keeps the connection healthy across sleep. Tailscale stops before sleep so its routes cannot trap the network, then reconnects once Wi-Fi is back. The exit node is kept.")
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 8) {
@@ -359,7 +359,7 @@ private struct GeneralSettingsView: View {
                             .fixedSize()
                             .disabled(model.busy)
                     }
-                    PreferenceFootnote("Automatically repairs a missing default route, a dead tunnel route, or stale DNS when no INCY / Happ tunnel is active, and reconnects Tailscale if the exit node stops answering. Transient internet timeouts (captive.apple.com) are reported as warnings without restarting Wi-Fi.")
+                    PreferenceFootnote("Automatically repairs a missing default route, a dead tunnel route, or stale DNS when no built-in Xray tunnel is active, and reconnects Tailscale if the exit node stops answering. Transient internet timeouts (captive.apple.com) are reported as warnings without restarting Wi-Fi.")
                 }
             }
         }
@@ -495,7 +495,7 @@ private struct UpdatesSettingsView: View {
                     }
                 }
                 .controlSize(.small)
-                PreferenceFootnote("Upgrades Homebrew tailscale via brew (automatically using the INCY / Happ local proxy if open) and restarts tailscaled. With the embedded Tailbar helper, the daemon restarts automatically without a password prompt.")
+                PreferenceFootnote("Upgrades Homebrew tailscale via brew and restarts tailscaled. With the embedded Tailbar helper, the daemon restarts automatically without a password prompt.")
             }
 
             PreferenceSection("Background Helper:") {
@@ -571,10 +571,10 @@ private struct AboutSettingsView: View {
     }
 }
 
-/// Tailbar's own 9-dot bridge glyph, drawn in SwiftUI.
+/// Tailbar's own 9-dot T glyph, drawn in SwiftUI.
 struct TailbarGlyphView: View {
     var size: CGFloat = 64
-    var lit: Set<Int> = TailbarGlyph.bridge
+    var lit: Set<Int> = TailbarGlyph.connected
 
     var body: some View {
         Canvas { context, canvasSize in

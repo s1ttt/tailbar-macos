@@ -17,11 +17,13 @@ enum DiagnosticsStatusTone: Equatable {
     }
 }
 
-func diagnosticsTransportTone(_ transport: ClientTransportStatus) -> DiagnosticsStatusTone {
-    guard transport.checked else { return .neutral }
-    if transport.proxyPort != nil { return .ok }
-    if !transport.runningClients.isEmpty { return .warning }
-    return .neutral
+func diagnosticsTransportTone(_ transport: TransportStatus) -> DiagnosticsStatusTone {
+    switch transport.xrayState {
+    case .disabled: return .neutral
+    case .starting: return .warning
+    case .running: return .ok
+    case .failed: return .error
+    }
 }
 
 func diagnosticsHelperTone(_ state: HelperRegistrationState) -> DiagnosticsStatusTone {
@@ -69,31 +71,37 @@ struct DiagnosticsView: View {
     }
 
     private var transportCard: some View {
-        DiagnosticCard("Transport & Local Proxy") {
+        let transport = model.transport
+        return DiagnosticCard(TransportStatus.diagnosticsCardTitle) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(diagnosticsTransportTone(model.transport).color)
+                    .fill(diagnosticsTransportTone(transport).color)
                     .frame(width: 8, height: 8)
-                Text(model.transport.clientLine)
+                Text(transport.statusLine)
                     .font(.system(size: 13, weight: .medium))
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
             }
-            Text(model.transport.modeLine)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Proxy endpoint")
+                Text("Mode")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                Text(model.proxy)
-                    .font(.system(size: 12, design: .monospaced))
+                Text(transport.modeLabel)
+                    .font(.system(size: 12))
+                    .textSelection(.enabled)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Active server")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(transport.activeServerDisplay)
+                    .font(.system(size: 12))
                     .multilineTextAlignment(.trailing)
                     .textSelection(.enabled)
             }
-            Text(model.transport.explanation)
+            Text(transport.explanation)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

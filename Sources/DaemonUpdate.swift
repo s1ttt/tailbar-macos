@@ -105,7 +105,7 @@ struct DaemonUpdateState: Equatable {
 }
 
 @discardableResult
-func runBrew(_ args: [String], proxyPort: Int?, noAutoUpdate: Bool = false, timeout: TimeInterval = 120) -> (output: String, exitCode: Int32) {
+func runBrew(_ args: [String], noAutoUpdate: Bool = false, timeout: TimeInterval = 120) -> (output: String, exitCode: Int32) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: homebrewBin)
     process.arguments = args
@@ -114,13 +114,6 @@ func runBrew(_ args: [String], proxyPort: Int?, noAutoUpdate: Bool = false, time
     env["HOMEBREW_NO_ENV_HINTS"] = "1"
     env["HOMEBREW_NO_COLOR"] = "1"
     if noAutoUpdate { env["HOMEBREW_NO_AUTO_UPDATE"] = "1" }
-    if let port = proxyPort {
-        let proxy = "http://127.0.0.1:\(port)"
-        env["HTTP_PROXY"] = proxy
-        env["HTTPS_PROXY"] = proxy
-        env["http_proxy"] = proxy
-        env["https_proxy"] = proxy
-    }
     process.environment = env
     let pipe = Pipe()
     process.standardOutput = pipe
@@ -185,12 +178,11 @@ extension AppDelegate {
         daemonUpdate.lastError = nil
         updateDashboard()
         DispatchQueue.global(qos: .utility).async {
-            let proxyPort = [10808, 10809, 10820].first { self.isPortOpen($0) }
             if refreshFormula {
-                _ = runBrew(["update"], proxyPort: proxyPort, timeout: 90)
+                _ = runBrew(["update"], timeout: 90)
             }
             let running = normalizedTailscaleVersion(fetchStatus()?.version)
-            let (json, code) = runBrew(["info", "--json=v2", "tailscale"], proxyPort: proxyPort, noAutoUpdate: true, timeout: 30)
+            let (json, code) = runBrew(["info", "--json=v2", "tailscale"], noAutoUpdate: true, timeout: 30)
             let parsed = code == 0 ? parseBrewTailscaleInfo(json) : nil
             DispatchQueue.main.async {
                 self.daemonUpdate.checking = false
@@ -231,20 +223,19 @@ extension AppDelegate {
         }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let proxyPort = [10808, 10809, 10820].first { self.isPortOpen($0) }
             var failure: String?
 
             if !restartOnly {
                 setProgress("Updating Homebrew…")
-                _ = runBrew(["update"], proxyPort: proxyPort, timeout: 90)
+                _ = runBrew(["update"], timeout: 90)
                 setProgress("Upgrading tailscale via Homebrew…")
-                let (out, code) = runBrew(["upgrade", "tailscale"], proxyPort: proxyPort, noAutoUpdate: true, timeout: 240)
+                let (out, code) = runBrew(["upgrade", "tailscale"], noAutoUpdate: true, timeout: 240)
                 if code != 0 && !out.contains("already installed") {
                     failure = conciseError(out, fallback: "brew upgrade tailscale failed (exit \(code))")
                 }
             }
 
-            let (infoJSON, infoCode) = runBrew(["info", "--json=v2", "tailscale"], proxyPort: proxyPort, noAutoUpdate: true, timeout: 30)
+            let (infoJSON, infoCode) = runBrew(["info", "--json=v2", "tailscale"], noAutoUpdate: true, timeout: 30)
             let info = infoCode == 0 ? parseBrewTailscaleInfo(infoJSON) : nil
             let targetVersion = info?.installedVersion
 

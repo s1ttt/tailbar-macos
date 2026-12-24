@@ -283,7 +283,6 @@ extension AppDelegate {
     }
 
     func updateDashboard() {
-        dashboard?.model.transport = clientTransport
         dashboard?.model.networkHealth = networkHealth.line
         dashboard?.model.daemonUpdate = daemonUpdate
         dashboard?.model.appUpdate = appUpdate
@@ -292,7 +291,7 @@ extension AppDelegate {
         updateXrayDashboardFields()
         dashboard?.update(status: currentStatus, prefs: currentPrefs,
                           busy: loginInProgress || commandInProgress || repairingNetwork || daemonUpdate.updating || appUpdate.updating,
-                          proxy: proxyStatus, route: routeStatus)
+                          route: routeStatus)
     }
 
     func startEventWatcher() {

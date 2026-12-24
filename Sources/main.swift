@@ -37,23 +37,66 @@ struct TSExitNodeStatus: Decodable {
 }
 
 /// Tailbar's own status glyph, drawn in code: a 3×3 dot grid whose lit dots
-/// form a bridge (deck = middle row, piers = bottom corners). Indices are
-/// row-major with row 0 at the top. No third-party artwork or logo geometry.
+/// form the classic Tailscale "T" (middle row plus bottom-centre dot).
+/// Indices are row-major with row 0 at the top.
 enum TailbarGlyph {
-    static let bridge: Set<Int> = [3, 4, 5, 6, 8]
-    /// Top centre: traffic leaves through an exit node.
-    static let exitMast = 1
-    /// Health warning: the centre of the deck is drawn as a ring.
+    static let connected: Set<Int> = [3, 4, 5, 7]
+    /// Health warning: the centre of the bar is drawn as a ring.
     static let warningSpot = 4
-    /// The connecting animation builds the bridge pier to pier, then clears it
-    /// from the first pier, always leaving at least one dot lit.
-    static let buildOrder = [6, 3, 4, 5, 8]
-    static var frameCount: Int { buildOrder.count * 2 - 1 }
+    /// 16-frame crisp binary dot-matrix connecting animation (every dot is
+    /// strictly bright or dim, matching Tailscale's macOS connecting cadence).
+    static let connectingFrames: [Set<Int>] = [
+        [1, 2, 3, 5],
+        [1, 2, 5, 7],
+        [1, 2],
+        [2, 4],
+        [1],
+        [5],
+        [4],
+        [2],
+        [6],
+        [6, 7],
+        [3, 6, 7],
+        [3, 4, 7],
+        [3, 4, 5, 7],
+        [3, 4, 5],
+        [1, 4, 5, 6],
+        [1, 2, 4, 5]
+    ]
+    static var frameCount: Int { connectingFrames.count }
+    static let animationInterval: TimeInterval = 0.14
+    static let buildOrder = [3, 4, 5, 7]
+
+    /// Sleek rounded-stroke Exit Node arrow (`→`) spanning bottom-centre to
+    /// bottom-right of the 18×18 canvas. Stroked first with `clear` at
+    /// `exitArrowKnockoutWidth` to carve a crisp halo (including the subtle
+    /// notch in the middle-right dot), then stroked solid at
+    /// `exitArrowStrokeWidth` — matching official Tailscale's geometry.
+    static let exitArrowKnockoutWidth: CGFloat = 4.2
+    static let exitArrowStrokeWidth: CGFloat = 1.9
+
+    static func exitArrowPath() -> NSBezierPath {
+        let path = NSBezierPath()
+        // Horizontal shaft
+        path.move(to: NSPoint(x: 7.6, y: 4.1))
+        path.line(to: NSPoint(x: 15.9, y: 4.1))
+        // 45° chevron arrowhead
+        path.move(to: NSPoint(x: 13.0, y: 7.0))
+        path.line(to: NSPoint(x: 15.9, y: 4.1))
+        path.line(to: NSPoint(x: 13.0, y: 1.2))
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        return path
+    }
+
+    /// Crisp binary per-dot opacity for the 16-frame connecting animation.
+    static func connectingAlpha(for index: Int, frame: Int) -> CGFloat {
+        connectingFrame(frame).contains(index) ? 1.0 : 0.35
+    }
 
     static func connectingFrame(_ frame: Int) -> Set<Int> {
-        let step = frame % frameCount
-        let order = buildOrder
-        return step < order.count ? Set(order[...step]) : Set(order[(step - order.count + 1)...])
+        let step = ((frame % frameCount) + frameCount) % frameCount
+        return connectingFrames[step]
     }
 }
 
@@ -209,8 +252,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var refreshing = false
     var previousBackendState: String?
     var previousExitNodeID: String?
-    var proxyStatus = "Checking…"
-    var clientTransport = ClientTransportStatus()
     var transportDot: TransportDotView?
     var workspaceObservers: [NSObjectProtocol] = []
     var routeStatus = "Route not checked yet"
@@ -346,13 +387,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshHelperStatus()
         refreshing = true
         let revision = stateRevision
-        let clients = ClientTransportStatus.runningClientsNow()
         DispatchQueue.global(qos: .userInitiated).async {
             let status = fetchStatus()
             let prefs = status != nil ? fetchPrefs() : nil
             let profiles = status != nil ? fetchProfiles() : []
-            let port = [10808, 10809, 10820].first { self.isPortOpen($0) }
-            let proxy = port.map { proxyDisplayLabel(port: $0, runningClients: clients) } ?? "Not detected"
             let route = self.readRouteStatus(status)
             DispatchQueue.main.async {
                 if self.stateRevision != revision {
@@ -368,8 +406,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 self.currentPrefs = prefs
                 self.currentProfiles = profiles
-                self.proxyStatus = proxy
-                self.clientTransport = ClientTransportStatus(runningClients: clients, proxyPort: port, checked: true)
                 self.routeStatus = route
                 if !self.trackingMenu { self.rebuildMenu(status: status) }
                 self.applyIconUpdate(status: status)
@@ -401,41 +437,86 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func matrixIcon(_ state: MatrixState) -> NSImage {
         var lit = Set<Int>()
-        var ring: Int?
+        var waveFrame: Int?
+        var exitArrow: Bool?
+        var warningBadge = false
         switch state {
         case .dim:
             break
         case .connected:
-            lit = TailbarGlyph.bridge
+            lit = TailbarGlyph.connected
         case .exitNode(let online):
-            lit = TailbarGlyph.bridge
-            if online { lit.insert(TailbarGlyph.exitMast) } else { ring = TailbarGlyph.exitMast }
+            lit = TailbarGlyph.connected
+            exitArrow = online
         case .warning:
-            lit = TailbarGlyph.bridge.subtracting([TailbarGlyph.warningSpot])
-            ring = TailbarGlyph.warningSpot
+            lit = TailbarGlyph.connected
+            warningBadge = true
         case .wave(let frame):
-            lit = TailbarGlyph.connectingFrame(frame)
+            waveFrame = frame
         }
 
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            let radius: CGFloat = 1.8
+            let radius: CGFloat = 2.05
             for index in 0..<9 {
-                let center = NSPoint(x: 3.6 + CGFloat(index % 3) * 5.4, y: 14.4 - CGFloat(index / 3) * 5.4)
+                let center = NSPoint(x: 3.0 + CGFloat(index % 3) * 6.0, y: 15.0 - CGFloat(index / 3) * 6.0)
                 let rect = NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-                if index == ring {
-                    NSColor.black.setStroke()
-                    let path = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
-                    path.lineWidth = 1
-                    path.stroke()
+                let alpha: CGFloat
+                if let frame = waveFrame {
+                    alpha = TailbarGlyph.connectingAlpha(for: index, frame: frame)
                 } else {
-                    NSColor.black.withAlphaComponent(lit.contains(index) ? 1 : 0.4).setFill()
-                    NSBezierPath(ovalIn: rect).fill()
+                    alpha = lit.contains(index) ? 1.0 : 0.35
                 }
+                NSColor.black.withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: rect).fill()
+            }
+            if let online = exitArrow {
+                let arrow = TailbarGlyph.exitArrowPath()
+                if let cg = NSGraphicsContext.current?.cgContext {
+                    cg.saveGState()
+                    cg.setBlendMode(.clear)
+                    arrow.lineWidth = TailbarGlyph.exitArrowKnockoutWidth
+                    NSColor.black.setStroke()
+                    arrow.stroke()
+                    cg.restoreGState()
+                }
+                arrow.lineWidth = TailbarGlyph.exitArrowStrokeWidth
+                NSColor.black.withAlphaComponent(online ? 1.0 : 0.42).setStroke()
+                arrow.stroke()
+            } else if warningBadge {
+                // Crisp bottom-right exclamation badge with knockout halo.
+                let stem = NSBezierPath()
+                stem.move(to: NSPoint(x: 14.4, y: 7.4))
+                stem.line(to: NSPoint(x: 14.4, y: 4.3))
+                stem.lineCapStyle = .round
+                let dotRect = NSRect(x: 13.4, y: 1.2, width: 2.0, height: 2.0)
+                if let cg = NSGraphicsContext.current?.cgContext {
+                    cg.saveGState()
+                    cg.setBlendMode(.clear)
+                    stem.lineWidth = 4.0
+                    NSColor.black.setStroke()
+                    stem.stroke()
+                    NSColor.black.setFill()
+                    NSBezierPath(ovalIn: dotRect.insetBy(dx: -1.1, dy: -1.1)).fill()
+                    cg.restoreGState()
+                }
+                stem.lineWidth = 1.9
+                NSColor.black.setStroke()
+                stem.stroke()
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
             }
             return true
         }
         img.isTemplate = true
         return img
+    }
+
+    func currentTransportStatus() -> TransportStatus {
+        let presentation = xrayManager.presentation
+        let snapshot = xrayManager.data
+        let selectedID = presentation.configId ?? snapshot.selectedProfileID
+        let name = presentation.activeConfigName ?? snapshot.resolveConfig(id: selectedID)?.displayName
+        return TransportStatus(xrayState: presentation.state, activeServerName: name)
     }
 
     func updateIcon(status: TSStatus?) {
@@ -444,7 +525,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var base: NSImage
         var description: String
 
-        if let status = status, let state = status.backendState {
+        let startingService = status == nil && Date().timeIntervalSince(launchDate) < 15
+        let busyTransition = commandInProgress || loginInProgress || startingService
+
+        if busyTransition {
+            startAnimatingIfNeeded()
+            base = matrixIcon(.wave(frame: animationFrame))
+            description = startingService ? "Tailscale: starting service…" : "Tailscale: updating…"
+        } else if let status = status, let state = status.backendState {
             switch state {
             case "Running":
                 if status.exitNodeStatus?.ID != nil {
@@ -469,25 +557,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else {
             base = matrixIcon(.dim)
-            description = Date().timeIntervalSince(launchDate) < 15 ? "Tailscale: starting service…" : "Tailscale: unknown"
+            description = "Tailscale: unknown"
             stopAnimating()
         }
 
         // "Health" always includes routine status lines like "Tailscale is
         // stopped." while disconnected — only surface it as a warning when
-        // we're otherwise Running but something's actually wrong (e.g. a
-        // relay is unreachable).
-        let health = visibleHealthWarnings(status?.health, localProxyActive: clientTransport.proxyPort != nil)
-        if status?.backendState == "Running", !health.isEmpty {
+        // we're otherwise Running and not mid-transition.
+        let health = status?.health ?? []
+        if !busyTransition, status?.backendState == "Running", !health.isEmpty {
             description += " — \(health.count) health warning\(health.count == 1 ? "" : "s")"
             base = matrixIcon(.warning)
         }
 
+        let transport = currentTransportStatus()
         base.isTemplate = true
         base.accessibilityDescription = description
         button.image = base
-        transportDot?.indicator = clientTransport.indicator
-        button.toolTip = description + "\n" + clientTransport.menuSummary
+        transportDot?.xrayState = transport.xrayState
+        button.toolTip = description + "\n" + transport.summary
     }
 
     // Never hold a stale connecting state for a cosmetic minimum duration.
@@ -512,7 +600,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func startAnimatingIfNeeded() {
         guard animationTimer == nil else { return }
         renderWaveFrame()
-        animationTimer = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
+        animationTimer = Timer(timeInterval: TailbarGlyph.animationInterval, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.animationFrame = (self.animationFrame + 1) % TailbarGlyph.frameCount
             self.renderWaveFrame()
@@ -555,18 +643,42 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 else { self.toggleConnection(NSMenuItem()) }
             }
         menu.addItem(header)
+
+        // Xray quick toggle right beneath Tailbar so the tunnel can be
+        // switched without opening the Xray submenu or Dashboard.
+        let xrayPresentation = xrayManager.presentation
+        let xraySnapshot = xrayManager.data
+        let selectedXrayID = xraySnapshot.selectedProfileID
+        let selectedXrayName = xraySnapshot.resolveConfig(id: selectedXrayID)?.displayName
+        let xrayDisplayName = xrayPresentation.activeConfigName ?? selectedXrayName
+        let xrayPingID = xrayPresentation.configId ?? selectedXrayID
+        let xrayPingResult = xrayPingID.flatMap { xrayManager.pingResult(for: $0) }
+        let xraySubtitle = xrayMenuHeaderSubtitle(presentation: xrayPresentation,
+                                                  activeName: xrayDisplayName,
+                                                  pingResult: xrayPingResult)
+        let xrayHeaderEnabled = !xrayPresentation.isBusy
+            && xrayPresentation.helperReachable
+            && (xrayPresentation.isOn || selectedXrayID != nil)
+        let xrayHeader = NSMenuItem()
+        xrayHeader.view = MenuConnectionHeader(title: "Xray",
+            state: xraySubtitle,
+            connected: xrayPresentation.isOn,
+            enabled: xrayHeaderEnabled) { [weak self, weak menu] in
+                menu?.cancelTracking()
+                guard let self = self else { return }
+                if !xrayPresentation.isOn && selectedXrayID == nil {
+                    self.showXrayDashboard(nil)
+                } else {
+                    self.toggleXrayMenuAction(NSMenuItem())
+                }
+            }
+        menu.addItem(xrayHeader)
         menu.addItem(.separator())
 
         let accountName = currentProfiles.first(where: { $0.selected })?.account ?? status?.currentTailnet?.Name ?? "Account"
         let account = NSMenuItem(title: accountName, action: nil, keyEquivalent: "")
-        let accountTitle = NSMutableAttributedString(string: accountName + "\n", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium)])
-        accountTitle.append(NSAttributedString(string: status?.currentTailnet?.Name ?? "Account", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
-        account.attributedTitle = accountTitle
-        account.image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
-            NSColor(white: 0.16, alpha: 1).setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
-            return true
-        }
+        account.subtitle = status?.currentTailnet?.Name ?? "Account"
+        account.image = makeAccountAvatarImage(for: accountName)
         account.submenu = buildAccountMenu()
         menu.addItem(account)
         menu.addItem(.separator())
@@ -603,10 +715,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Surface an active broken-network warning at the top level so it is
         // immediately actionable; everything else lives in Network Tools.
         if !networkHealth.problems.isEmpty && !repairingNetwork {
-            let warning = NSMenuItem(title: networkHealth.line, action: #selector(repairNetwork(_:)), keyEquivalent: "")
+            let shortWarning = xrayMenuTruncatedText(networkHealth.line, maxLength: 36)
+            let warning = NSMenuItem(title: shortWarning, action: #selector(repairNetwork(_:)), keyEquivalent: "")
             warning.target = self
             warning.isEnabled = !busy && pendingReconnect == nil
-            warning.toolTip = "Click to repair: stop Tailscale, restart Wi-Fi, reconnect"
+            warning.toolTip = "\(networkHealth.line)\nClick to repair: stop Tailscale, restart Wi-Fi, reconnect"
             warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Network warning")
             menu.addItem(warning)
         }
@@ -651,12 +764,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
 
-        let transport = NSMenuItem(title: clientTransport.menuSummary, action: nil, keyEquivalent: "")
-        transport.isEnabled = false
-        transport.toolTip = clientTransport.explanation
-        submenu.addItem(transport)
-        submenu.addItem(.separator())
-
         if repairingNetwork {
             let repairing = NSMenuItem(title: "Repairing network…", action: nil, keyEquivalent: "")
             repairing.isEnabled = false
@@ -670,12 +777,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let reconnect = NSMenuItem(title: "Reconnect Tailscale", action: #selector(reconnectTailscale(_:)), keyEquivalent: "")
             reconnect.target = self
             reconnect.isEnabled = state == "Running" && !busy
-            reconnect.toolTip = "Disconnect, wait for the network and INCY / Happ, then connect again"
+            reconnect.toolTip = "Disconnect, wait for the network, then connect again"
             submenu.addItem(reconnect)
             let repair = NSMenuItem(title: "Repair Network", action: #selector(repairNetwork(_:)), keyEquivalent: "")
             repair.target = self
             repair.isEnabled = !busy
-            repair.toolTip = "Stop Tailscale, restart Wi-Fi, wait for INCY / Happ, then restore Tailscale"
+            repair.toolTip = "Stop Tailscale, restart Wi-Fi, then restore Tailscale"
             submenu.addItem(repair)
         }
 
@@ -789,34 +896,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLogin.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         submenu.addItem(launchAtLogin)
 
-        submenu.addItem(NSMenuItem.separator())
-
-        let happItem = NSMenuItem(title: "Local proxy: \(proxyStatus)", action: nil, keyEquivalent: "")
-        happItem.isEnabled = false
-        submenu.addItem(happItem)
-
         return submenu
-    }
-
-    func happProxyStatusText() -> String {
-        for port in [10808, 10809, 10820] where isPortOpen(port) {
-            return "detected on :\(port)"
-        }
-        return "not detected (direct)"
-    }
-
-    func isPortOpen(_ port: Int) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-        // -G caps the TCP connect phase (macOS nc -w only caps idle I/O after
-        // connect), so a dropped loopback SYN can never freeze UI refresh.
-        process.arguments = ["-z", "-G", "1", "-w", "1", "127.0.0.1", "\(port)"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
     }
 
     func peerMenuItem(_ peer: TSPeer) -> NSMenuItem {
@@ -930,9 +1010,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Connecting by hand ends a pending sleep/wake reconnect.
         pendingReconnect = nil
 
-        // The wrapper automatically prefers a local proxy when present and
-        // unsets HTTP(S)_PROXY when none is available. Absence is not an error:
-        // direct access works on ordinary networks. Let tailscaled verify it.
         loginInProgress = true
         updateDashboard()
         // Cached state only on the main thread. All CLI/network work is below.
@@ -940,7 +1017,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let statusBefore = currentStatus
         let exitNodeTargetBefore = exitNodeTarget(of: statusBefore)
         DispatchQueue.global(qos: .userInitiated).async {
-            let detectedPort = [10808, 10809, 10820].first { self.isPortOpen($0) }
             DispatchQueue.global(qos: .userInitiated).async { self.pollAndOpenAuthURL() }
             // bare "up" fails with "requires mentioning all non-default
             // flags" whenever persisted prefs (accept-routes, exit-node
@@ -953,7 +1029,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // every Connect/Log in doesn't quietly drop subnet routing etc.
             var (output, code) = runTailscale(["up", "--reset"])
             // The helper may briefly replace tailscaled when switching between
-            // legacy and Xray route modes. Retry the connect command if the
+            // Direct and Xray route modes. Retry the connect command if the
             // local socket is momentarily absent instead of showing an error
             // and leaving the UI stuck in "Updating".
             var daemonRetries = 0
@@ -969,8 +1045,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // accept-routes=false behind. Always restore the user's prefs.
             restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore)
             if code != 0 {
-                let hint = detectedPort == nil ? "\n\nDirect connection failed. If this network blocks Tailscale, start INCY or Happ and try again." : ""
-                DispatchQueue.main.async { self.showConnectError(output + hint) }
+                DispatchQueue.main.async { self.showConnectError(output) }
             }
             DispatchQueue.main.async {
                 self.loginInProgress = false

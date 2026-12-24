@@ -24,9 +24,23 @@ func runInterfaceSelfTests() {
     check(parser.feed(Data("{}\n{}\n".utf8)).count == 2, "coalesced empty events")
     check(parser.feed(Data(" \n".utf8)).isEmpty, "whitespace is ignored")
     let delegate = AppDelegate()
+    let connectedIcon = delegate.matrixIcon(.connected)
+    let exitOnlineIcon = delegate.matrixIcon(.exitNode(online: true))
+    let exitOfflineIcon = delegate.matrixIcon(.exitNode(online: false))
     for state in [AppDelegate.MatrixState.dim, .connected, .exitNode(online: true), .exitNode(online: false), .warning, .wave(frame: 15)] {
-        check(delegate.matrixIcon(state).tiffRepresentation != nil, "status icon renders")
+        let icon = delegate.matrixIcon(state)
+        check(icon.tiffRepresentation != nil, "status icon renders")
+        check(icon.isTemplate, "status icon stays a template image")
     }
+    check(connectedIcon.tiffRepresentation != exitOnlineIcon.tiffRepresentation,
+          "Exit Node icon adds a right-pointing arrow to the T glyph")
+    check(exitOnlineIcon.tiffRepresentation != exitOfflineIcon.tiffRepresentation,
+          "offline Exit Node icon renders a distinct dim/warning indicator")
+    let arrowBounds = TailbarGlyph.exitArrowPath().bounds
+    check(arrowBounds.minX >= 7 && arrowBounds.maxX <= 16.5 &&
+          arrowBounds.minY >= 0.5 && arrowBounds.maxY <= 7.5 &&
+          TailbarGlyph.exitArrowKnockoutWidth > TailbarGlyph.exitArrowStrokeWidth,
+          "Exit Node arrow spans bottom-centre to bottom-right with a knockout halo")
     check(delegate.animationTimer == nil, "no animation while idle")
     let fixture = Data(#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"DNSName":"mac.test.","UserID":1},"Peer":{"node":{"ID":"exit1","HostName":"demo-exit","TailscaleIPs":["100.64.0.2"],"Online":true,"ExitNodeOption":true,"UserID":1}},"ExitNodeStatus":{"ID":"exit1","Online":true},"User":{"1":{"LoginName":"test@example.invalid","DisplayName":"Test owner"}}}"#.utf8)
     check((Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool) == true,
@@ -39,6 +53,15 @@ func runInterfaceSelfTests() {
     let transportDot = TransportDotView(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
     check(transportDot.hitTest(NSPoint(x: 9, y: 9)) == nil,
           "transport dot never steals status item clicks")
+    check(TransportDotView.dotColor(for: .running)?.isEqual(NSColor.systemGreen) == true &&
+          TransportDotView.dotColor(for: .starting)?.isEqual(NSColor.systemOrange) == true &&
+          TransportDotView.dotColor(for: .failed)?.isEqual(NSColor.systemRed) == true &&
+          TransportDotView.dotColor(for: .disabled) == nil,
+          "top-left dot maps built-in Xray running/starting/failed/disabled states")
+    transportDot.xrayState = .disabled
+    check(transportDot.isHidden, "disabled Xray keeps the top-left dot hidden")
+    transportDot.xrayState = .running
+    check(!transportDot.isHidden, "running Xray shows the green top-left dot")
     menuDelegate.rebuildMenu(status: nil)
     menuDelegate.rebuildMenu(status: try? JSONDecoder().decode(TSStatus.self, from: fixture))
     check(menuDelegate.statusItem.menu === persistentMenu && menuDelegate.statusMenu === persistentMenu,
@@ -113,9 +136,18 @@ func runInterfaceSelfTests() {
           resizedSettingsFrame.maxY == oldSettingsFrame.maxY &&
           resizedSettingsFrame.height == 452,
           "settings resize preserves the top-left origin as tab height changes")
-    check(TailbarGlyph.bridge == [3, 4, 5, 6, 8], "connected glyph is Tailbar's bridge: middle row plus bottom corners")
-    check((0..<TailbarGlyph.frameCount).allSatisfy { !TailbarGlyph.connectingFrame($0).isEmpty }, "every connecting frame shows a dot")
-    check(TailbarGlyph.connectingFrame(TailbarGlyph.buildOrder.count - 1) == TailbarGlyph.bridge, "connecting animation completes the bridge")
+    check(TailbarGlyph.connected == [3, 4, 5, 7],
+          "connected glyph is the classic T: middle row plus bottom-centre dot")
+    check(TailbarGlyph.frameCount == 16 &&
+          (0..<TailbarGlyph.frameCount).allSatisfy { !TailbarGlyph.connectingFrame($0).isEmpty } &&
+          TailbarGlyph.connectingFrames.contains(TailbarGlyph.connected),
+          "every connecting frame in the 16-frame sequence shows crisp active dots and completes the T")
+    check((0..<TailbarGlyph.frameCount).allSatisfy { frame in
+        (0..<9).allSatisfy { idx in
+            let alpha = TailbarGlyph.connectingAlpha(for: idx, frame: frame)
+            return alpha == 1.0 || alpha == 0.35
+        }
+    }, "connecting animation uses crisp binary bright/dim dots like native Tailscale")
     let model = DashboardModel()
     model.status = try! JSONDecoder().decode(TSStatus.self, from: fixture)
     check(model.rows.count == 2 && model.rows.first?.isSelf == true, "device list includes this Mac first")
@@ -136,46 +168,46 @@ func runInterfaceSelfTests() {
     check(toggle.frame.size == toggle.intrinsicContentSize, "switch frame and intrinsic size agree")
     toggle.state = .on
     check(toggle.state == .on, "switch exposes its actual checked state")
-    let direct = ClientTransportStatus(checked: true)
-    check(direct.modeLine.contains("no local proxy"), "no proxy allows automatic direct mode")
-    check(direct.indicator == .none, "no client or proxy leaves native status icon unchanged")
-    let appOnly = ClientTransportStatus(runningClients: ["INCY"], checked: true)
-    check(appOnly.clientLine.contains("running") && appOnly.proxyPort == nil, "running client is distinct from an available proxy")
-    check(appOnly.indicator == .clientOnly, "running client gets amber status dot")
-    let proxyOnly = ClientTransportStatus(proxyPort: 10808, checked: true)
-    check(proxyOnly.modeLine.contains(":10808") && proxyOnly.runningClients.isEmpty, "background listener does not imply running GUI")
-    check(proxyOnly.indicator == .proxyReady, "local listener gets green status dot")
-    check(proxyDisplayLabel(port: 10808, runningClients: ["Happ"]) == "Happ · 127.0.0.1:10808",
-          "proxy label on :10808 is Happ when only Happ is running")
-    check(proxyDisplayLabel(port: 10808, runningClients: ["INCY"]) == "INCY · 127.0.0.1:10808",
-          "proxy label on :10808 is INCY when only INCY is running")
-    check(proxyDisplayLabel(port: 10808, runningClients: ["INCY", "Happ"]) == "INCY / Happ · 127.0.0.1:10808",
-          "proxy label on :10808 is shared when both clients are running")
-    check(proxyDisplayLabel(port: 10808, runningClients: []) == "INCY / Happ · 127.0.0.1:10808",
-          "proxy label on :10808 is shared when neither client is detected")
-    check(proxyDisplayLabel(port: 10809, runningClients: []) == "Happ · 127.0.0.1:10809",
-          "proxy label on Happ-only ports names Happ")
-    check(proxyDisplayLabel(port: 10820, runningClients: ["INCY"]) == "Happ · 127.0.0.1:10820",
-          "proxy label on :10820 names Happ")
-    let screenTimeWarning = "macOS Screen Time seems to be blocking Tailscale. Try disabling Screen Time in System Settings > Screen Time > Content & Privacy > Access to Web Content."
-    check(visibleHealthWarnings([screenTimeWarning], localProxyActive: true).isEmpty,
-          "false Screen Time warning is hidden while a local proxy is active")
-    check(visibleHealthWarnings([screenTimeWarning], localProxyActive: false) == [screenTimeWarning],
-          "Screen Time warning is kept when no local proxy is configured")
-    check(visibleHealthWarnings([screenTimeWarning, "other warning"], localProxyActive: true) == ["other warning"],
-          "other Tailscale health warnings are preserved with local proxy")
+    let directTransport = TransportStatus(xrayState: .disabled)
+    check(directTransport.modeLabel == "Direct" && directTransport.statusLine == "Direct" &&
+          directTransport.activeServerDisplay == "None",
+          "Direct transport shows direct mode and no Xray server")
+    let runningTransport = TransportStatus(xrayState: .running, activeServerName: "Tokyo")
+    check(runningTransport.modeLabel == "Xray TUN" && runningTransport.statusLine == "Xray TUN · Running" &&
+          runningTransport.activeServerDisplay == "Tokyo",
+          "running built-in Xray transport shows Xray TUN and active server")
+    let startingTransport = TransportStatus(xrayState: .starting, activeServerName: "Tokyo")
+    let failedTransport = TransportStatus(xrayState: .failed, activeServerName: "Tokyo")
+    check(startingTransport.statusLine == "Xray TUN · Starting…" &&
+          failedTransport.statusLine == "Xray TUN · Failed",
+          "built-in Xray transport exposes starting and failed states")
+    let transportCopy = [TransportStatus.diagnosticsCardTitle,
+                         directTransport.explanation,
+                         runningTransport.explanation,
+                         startingTransport.explanation,
+                         failedTransport.explanation].joined(separator: " ").lowercased()
+    check(!transportCopy.contains("10808") && !transportCopy.contains("local proxy") &&
+          !transportCopy.contains("proxy :") && !transportCopy.contains("proxy port"),
+          "Direct/Xray diagnostics copy has no local proxy references")
+    let transportModel = DashboardModel()
+    check(transportModel.transport.modeLabel == "Direct" && !transportModel.showTransportStatus,
+          "Direct and healthy sidebar hides the transport pill")
+    transportModel.xrayPresentation = XrayPresentation(state: .running, isOn: true,
+                                                       helperReachable: true,
+                                                       activeConfigName: "Tokyo")
+    check(transportModel.transport.modeLabel == "Xray TUN" &&
+          transportModel.transport.activeServerDisplay == "Tokyo" &&
+          transportModel.showTransportStatus,
+          "sidebar shows Xray TUN and active server when built-in Xray is running")
     let dotCenter = TransportDotView.topLeftDotCenter(in: NSRect(x: 0, y: 0, width: 18, height: 18))
-    check(abs(dotCenter.x - 3.6) < 0.001 && abs(dotCenter.y - 14.4) < 0.001, "transport dot aligns with the glyph's top-left dot")
-    let incyIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun4: flags=8051<UP> mtu 1500\n\tinet 198.18.0.2 --> 198.18.0.1 netmask 0xffff0000\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.64.0.1 --> 100.64.0.1\n"
-    check(clientTunnelPresent(ifconfig: incyIfconfig), "INCY fake-IP utun is detected")
-    check(!clientTunnelPresent(ifconfig: "en0: flags=8863<UP>\n\tinet 198.18.0.2 netmask 0xffffff00\nutun5: flags=8051<UP>\n\tinet 100.64.0.1 --> 100.64.0.1\n"), "fake-IP range off a utun is not INCY TUN")
+    check(abs(dotCenter.x - 3.0) < 0.001 && abs(dotCenter.y - 15.0) < 0.001, "transport dot aligns with the glyph's top-left dot")
+    let vpnIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.64.0.1 --> 100.64.0.1\n"
     let vpnRoutes = """
     Routing tables
 
     Internet:
     Destination        Gateway            Flags               Netif Expire
     0/1                utun5              USc                 utun5
-    default            link#22            UCSg                utun4
     default            192.0.2.1          UGScIg                en0
     128.0/1            utun5              USc                 utun5
     """
@@ -186,40 +218,37 @@ func runInterfaceSelfTests() {
     check(!splitDefaultRoutesPresent(netstat: asleepRoutes), "no /1 halves after cleanup")
     model.status = try! JSONDecoder().decode(TSStatus.self, from: fixture)
     check(exitNodeTarget(of: model.status) == "100.64.0.2", "reconnect restores the exit node by its tailnet IP")
-    let incyDNS = "DNS configuration\n\nresolver #1\n  search domain[0] : example.invalid\n  nameserver[0] : 198.18.0.2\n  if_index : 18 (utun4)\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 192.0.2.1\n"
-    check(primaryNameserver(scutilDNS: incyDNS) == "198.18.0.2", "default resolver is read from the unscoped DNS section")
-    check(liveInterfaces(ifconfig: incyIfconfig) == ["en0", "utun4", "utun5"], "interfaces with IPv4 addresses are live")
-    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: incyIfconfig, dns: incyDNS, tailscaleState: "Running").isEmpty,
-          "INCY TUN + Tailscale exit node is healthy")
+    let tailscaleDNS = "DNS configuration\n\nresolver #1\n  search domain[0] : example.invalid\n  nameserver[0] : 100.100.100.100\n  if_index : 18 (utun5)\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 192.0.2.1\n"
+    check(primaryNameserver(scutilDNS: tailscaleDNS) == "100.100.100.100", "default resolver is read from the unscoped DNS section")
+    check(liveInterfaces(ifconfig: vpnIfconfig) == ["en0", "utun5"], "interfaces with IPv4 addresses are live")
+    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: vpnIfconfig, dns: tailscaleDNS, tailscaleState: "Running").isEmpty,
+          "Tailscale exit node split routes with Tailscale DNS are healthy")
     let wifiOnly = "Destination        Gateway            Flags               Netif Expire\ndefault            192.0.2.1          UGScIg                en0\n"
     let wifiIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\n"
-    check(diagnoseNetwork(netstat: wifiOnly, ifconfig: wifiIfconfig, dns: incyDNS, tailscaleState: "Stopped") == [.noPrimaryRoute, .staleClientDNS],
-          "INCY quit: Wi-Fi up, no default route, DNS still at INCY")
+    check(diagnoseNetwork(netstat: wifiOnly, ifconfig: wifiIfconfig, dns: "", tailscaleState: "Stopped") == [.noPrimaryRoute],
+          "Wi-Fi up with no default route is detected")
     let deadTunnel = "Destination        Gateway            Flags               Netif Expire\ndefault            link#30            UCSg                utun9\ndefault            192.0.2.1          UGScIg                en0\n"
     check(diagnoseNetwork(netstat: deadTunnel, ifconfig: wifiIfconfig, dns: "", tailscaleState: nil) == [.deadTunnelRoute("utun9")],
           "default route into a tunnel without an address is dead")
     let plainWiFi = "Destination        Gateway            Flags               Netif Expire\ndefault            192.0.2.1          UGScg                en0\n"
-    let tailscaleDNS = "DNS configuration\n\nresolver #1\n  nameserver[0] : 100.100.100.100\n"
-    check(diagnoseNetwork(netstat: plainWiFi, ifconfig: wifiIfconfig, dns: tailscaleDNS, tailscaleState: "Stopped") == [.staleTailscaleDNS],
+    let stoppedTailscaleDNS = "DNS configuration\n\nresolver #1\n  nameserver[0] : 100.100.100.100\n"
+    check(diagnoseNetwork(netstat: plainWiFi, ifconfig: wifiIfconfig, dns: stoppedTailscaleDNS, tailscaleState: "Stopped") == [.staleTailscaleDNS],
           "Tailscale DNS left behind while stopped")
-    check(diagnoseNetwork(netstat: plainWiFi, ifconfig: wifiIfconfig, dns: tailscaleDNS, tailscaleState: nil).isEmpty,
+    check(diagnoseNetwork(netstat: plainWiFi, ifconfig: wifiIfconfig, dns: stoppedTailscaleDNS, tailscaleState: nil).isEmpty,
           "unknown Tailscale state never counts as stale DNS")
     let exitOnly = "Destination        Gateway            Flags               Netif Expire\n0/1                utun5              USc                 utun5\ndefault            192.0.2.1          UGScIg                en0\n128.0/1            utun5              USc                 utun5\n"
-    check(diagnoseNetwork(netstat: exitOnly, ifconfig: incyIfconfig, dns: "", tailscaleState: "Running").isEmpty,
+    check(diagnoseNetwork(netstat: exitOnly, ifconfig: vpnIfconfig, dns: "", tailscaleState: "Running").isEmpty,
           "live /1 halves stand in for a default route")
-    let happIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 172.20.10.4 netmask 0xfffffff0\nutun225: flags=8051<UP> mtu 1500\n\tinet 169.254.10.2 --> 169.254.10.1 netmask 0xfffffffc\n"
-    check(clientTunnelPresent(ifconfig: happIfconfig), "Happ TUN (169.254.10.x) is detected as a client tunnel")
-    check(!incyTunnelPresent(ifconfig: happIfconfig), "Happ TUN is distinct from INCY fake-IP TUN")
     let noIpWifi = "en0: flags=8863<UP> mtu 1500\n\tether aa:bb:cc:dd:ee:ff\n"
     check(!livePhysicalUplinkPresent(netstat: plainWiFi, ifconfig: noIpWifi),
           "stale default route on en0 without an IPv4 address is not a live uplink")
     check(livePhysicalUplinkPresent(netstat: plainWiFi, ifconfig: wifiIfconfig),
           "default route on en0 with an IPv4 address is a live uplink")
-    check(autoRepairAction(for: [.noInternet], clientTunnelActive: true) == .none,
+    check(autoRepairAction(for: [.noInternet], xrayTunnelActive: true) == .none,
           "transient noInternet alone never triggers automatic Wi-Fi restart")
-    check(autoRepairAction(for: [.noInternet], clientTunnelActive: false) == .none,
+    check(autoRepairAction(for: [.noInternet], xrayTunnelActive: false) == .none,
           "noInternet without broken routes/DNS is warning-only")
-    check(autoRepairAction(for: [.exitNodeUnreachable], clientTunnelActive: true) == .reconnectTailscale,
+    check(autoRepairAction(for: [.exitNodeUnreachable], xrayTunnelActive: true) == .reconnectTailscale,
           "unreachable exit node reconnects Tailscale without toggling Wi-Fi")
     check(classifyFailedInternetProbe(tailscaleState: "Running", exitNodeTarget: "100.64.0.2") == .exitNodeUnreachable,
           "failed internet probe with Running Tailscale and an exit node is exitNodeUnreachable even if DISCO answered")
@@ -227,18 +256,18 @@ func runInterfaceSelfTests() {
           "failed internet probe without an exit node stays warning-only noInternet")
     check(classifyFailedInternetProbe(tailscaleState: "Stopped", exitNodeTarget: "100.64.0.2") == .noInternet,
           "failed internet probe while Tailscale is stopped is noInternet regardless of saved exit node")
-    check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: true) == .none,
-          "automatic Wi-Fi restart does not fire while a Happ/INCY tunnel is active")
-    check(autoRepairAction(for: [.noPrimaryRoute], clientTunnelActive: false) == .repairNetwork,
-          "missing default route with no active client tunnel triggers repair")
-    check(autoRepairAction(for: [.conflictingTailscale("utun0")], clientTunnelActive: false) == .none,
+    check(autoRepairAction(for: [.noPrimaryRoute], xrayTunnelActive: true) == .none,
+          "automatic Wi-Fi restart does not fire while built-in Xray tunnel is active")
+    check(autoRepairAction(for: [.noPrimaryRoute], xrayTunnelActive: false) == .repairNetwork,
+          "missing default route with no active Xray tunnel triggers repair")
+    check(autoRepairAction(for: [.conflictingTailscale("utun0")], xrayTunnelActive: false) == .none,
           "conflicting Tailscale client is warning-only")
     let dualTailscaleIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun0: flags=8051<UP> mtu 1280\n\tinet 100.106.98.105 --> 100.106.98.105\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.66.26.29 --> 100.66.26.29\n"
     check(conflictingTailscaleTunnel(ifconfig: dualTailscaleIfconfig, selfIPs: ["100.66.26.29"], tailscaleState: "Running") == "utun0",
           "detects second active Tailscale CGNAT tunnel alongside Homebrew tailscaled")
     check(conflictingTailscaleTunnel(ifconfig: dualTailscaleIfconfig, selfIPs: ["100.66.26.29"], tailscaleState: "Stopped") == "utun0",
           "detects another active Tailscale tunnel while Homebrew tailscaled is stopped")
-    check(conflictingTailscaleTunnel(ifconfig: incyIfconfig, selfIPs: ["100.64.0.1"], tailscaleState: "Running") == nil,
+    check(conflictingTailscaleTunnel(ifconfig: vpnIfconfig, selfIPs: ["100.64.0.1"], tailscaleState: "Running") == nil,
           "own Tailscale IP is not flagged as a conflict")
     check(normalizedTailscaleVersion("1.104.7-tcbc74fe48") == "1.104.7", "strips commit suffix from tailscaled version")
     check(normalizedTailscaleVersion("v1.106.4") == "1.106.4", "strips leading v from version")
@@ -313,11 +342,6 @@ func runInterfaceSelfTests() {
         check(false, "helper match fixtures: \(error)")
     }
     try? fixtureFiles.removeItem(at: helperFixtureRoot)
-    check(direct.modeLine == "Auto · no local proxy", "direct mode copy is English")
-    check(ClientTransportStatus().clientLine == "Checking INCY / Happ…", "unchecked transport copy is English")
-    check(ClientTransportStatus().modeLine == "Choosing connection automatically", "unchecked mode copy is English")
-    check(direct.explanation.contains("No local proxy"), "direct transport explanation is English")
-    check(proxyOnly.explanation.contains("TCP port 127.0.0.1:10808"), "proxy transport explanation is English")
 
     let fixtureModel = DashboardModel()
     fixtureModel.status = try! JSONDecoder().decode(TSStatus.self, from: fixture)
@@ -348,14 +372,14 @@ func runInterfaceSelfTests() {
     check(tailbarRepositoryURL.absoluteString == "https://github.com/s1ttt/tailbar-macos",
           "about repository URL points at the project GitHub repository")
 
-    check(diagnosticsTransportTone(ClientTransportStatus()) == .neutral,
-          "unchecked transport is neutral in diagnostics")
-    check(diagnosticsTransportTone(ClientTransportStatus(checked: true)) == .neutral,
-          "direct transport is neutral in diagnostics")
-    check(diagnosticsTransportTone(ClientTransportStatus(runningClients: ["INCY"], checked: true)) == .warning,
-          "running client without proxy is a warning tone in diagnostics")
-    check(diagnosticsTransportTone(ClientTransportStatus(proxyPort: 10808, checked: true)) == .ok,
-          "available local proxy is ok in diagnostics")
+    check(diagnosticsTransportTone(TransportStatus(xrayState: .disabled)) == .neutral,
+          "Direct transport is neutral in diagnostics")
+    check(diagnosticsTransportTone(TransportStatus(xrayState: .running)) == .ok,
+          "running built-in Xray transport is ok in diagnostics")
+    check(diagnosticsTransportTone(TransportStatus(xrayState: .starting)) == .warning,
+          "starting built-in Xray transport is a warning tone in diagnostics")
+    check(diagnosticsTransportTone(TransportStatus(xrayState: .failed)) == .error,
+          "failed built-in Xray transport is an error tone in diagnostics")
     check(diagnosticsHelperTone(.enabled) == .ok && diagnosticsHelperTone(.outdated) == .warning &&
           diagnosticsHelperTone(.notRunning) == .warning &&
           diagnosticsHelperTone(.notInstalled) == .neutral && diagnosticsHelperTone(.error("x")) == .error,
@@ -851,7 +875,7 @@ func runXraySelfTests() {
           "Custom DNS serializes FakeDNS, hosts and query strategy")
     check(customFakeDNS["ipPool"] as? String == "198.19.0.0/16" &&
           customFakeDNS["poolSize"] as? Int == 32768,
-          "FakeDNS top-level block uses configured non-INCY pool")
+          "FakeDNS top-level block uses the configured pool")
     let customTunSniffing = ((customRoot["inbounds"] as? [[String: Any]])?.first?["sniffing"]) as? [String: Any] ?? [:]
     check((customTunSniffing["destOverride"] as? [String]) == ["fakedns+others"],
           "FakeDNS switches sniffing destOverride to fakedns+others")

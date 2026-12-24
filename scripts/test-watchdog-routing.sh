@@ -857,7 +857,6 @@ assert_eq "colliding sync: new halves active after uplink subnet change" "utun7 
 XRAY_STATE_DIR="$TMP_DIR/xray"
 XRAY_STATE_FILE="$XRAY_STATE_DIR/state.json"
 XRAY_MARKER_FILE="$XRAY_STATE_DIR/routes-ready.json"
-remove_exit_dns() { exit_dns_installed=false; }
 reset_colliding "$COLLIDE_NO_GW"
 sync_colliding_subnet_routes utun7 "192.168.1.0/24" true false Running >/dev/null 2>&1
 : > "$ROUTE_LOG"
@@ -870,6 +869,31 @@ assert_eq "cleanup(): disconnect/quit leaves no owned subnet state" "||||" \
   "$owned_subnet_routes|$owned_subnet_if|$owned_subnet_cidr|$owned_subnet_gw_route|$owned_subnet_gw_if"
 assert_eq "cleanup(): disconnect/quit leaves no split routes installed" "|" \
   "$(route_cidr_if 192.168.1.0/25 2>/dev/null || true)|$(route_cidr_if 192.168.1.128/25 2>/dev/null || true)"
+
+# --- Xray TUN outer mode state parsing / marker ---------------------------
+
+XRAY_STATE_DIR="$TMP_DIR/xray-mode"
+XRAY_STATE_FILE="$XRAY_STATE_DIR/state.json"
+XRAY_MARKER_FILE="$XRAY_STATE_DIR/routes-ready.json"
+mkdir -p "$XRAY_STATE_DIR"
+cat > "$XRAY_STATE_FILE" <<'EOF'
+{"enabled":true,"state":"running","tun":{"ipv4Gateways":["172.19.0.1/30"],"ipv6Gateways":["fdfe:dcba:9876::1/126"]}}
+EOF
+read_xray_state
+assert_eq "Xray TUN mode: enabled running state and gateways parsed" \
+  "true running 172.19.0.1/30 fdfe:dcba:9876::1/126" \
+  "$xray_enabled $xray_state ${xray_gw4:-} ${xray_gw6:-}"
+cat > "$XRAY_STATE_FILE" <<'EOF'
+{"enabled":true,"state":"disabled"}
+EOF
+read_xray_state
+assert_eq "Xray TUN mode: disabled state is not active" "false disabled" "$xray_enabled $xray_state"
+if write_xray_marker utun7 1700000000 && grep -q '"xrayInterface":"utun7"' "$XRAY_MARKER_FILE"; then
+  pass "Xray TUN mode: routes-ready marker records the active Xray interface"
+else
+  fail "Xray TUN mode: routes-ready marker records the active Xray interface"
+fi
+rm -f "$XRAY_MARKER_FILE"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

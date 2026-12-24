@@ -139,24 +139,6 @@ func runXrayNetworkSelfTests() {
     """
     check(XrayTunDetector.detect(ifconfig: xrayIfconfig, parameters: XrayTunParameters()) == "utun8",
           "Xray TUN detected by 172.19.0.1/30 gateway/local address")
-    let incyIfconfig = """
-    en0: flags=8863<UP> mtu 1500
-    \tinet 192.168.1.50 netmask 0xffffff00
-    utun4: flags=8051<UP> mtu 1500
-    \tinet 198.18.0.2 --> 198.18.0.1 netmask 0xffff0000
-    utun5: flags=8051<UP> mtu 1280
-    \tinet 100.64.0.1 --> 100.64.0.1 netmask 0xffffffff
-    """
-    check(XrayTunDetector.detect(ifconfig: incyIfconfig, parameters: XrayTunParameters()) == nil,
-          "INCY 198.18.0.2 utun is not mistaken for Xray TUN")
-    let happIfconfig = """
-    en0: flags=8863<UP> mtu 1500
-    \tinet 172.20.10.4 netmask 0xfffffff0
-    utun225: flags=8051<UP> mtu 1500
-    \tinet 169.254.10.2 --> 169.254.10.1 netmask 0xfffffffc
-    """
-    check(XrayTunDetector.detect(ifconfig: happIfconfig, parameters: XrayTunParameters()) == nil,
-          "Happ 169.254.10.x utun is not mistaken for Xray TUN")
     let customParams = XrayTunParameters(gateways: ["10.77.0.1/30"])
     let customIfconfig = """
     utun11: flags=8051<UP> mtu 1500
@@ -382,7 +364,10 @@ func runXrayNetworkSelfTests() {
     \tinet 172.19.0.2 --> 172.19.0.1 netmask 0xfffffffc
     """
     check(xrayTunnelPresent(ifconfig: sleepIfconfig), "SleepWake detects Xray TUN for wake wait")
-    check(clientTunnelPresent(ifconfig: sleepIfconfig), "Xray TUN counts as active client tunnel for wake/repair")
-    check(!xrayTunnelPresent(ifconfig: incyIfconfig) && !xrayTunnelPresent(ifconfig: happIfconfig),
-          "Xray TUN detection is distinct from INCY/Happ")
+    check(!xrayTunnelPresent(ifconfig: """
+    en0: flags=8863<UP>
+    \tinet 192.168.1.50 netmask 0xffffff00
+    utun5: flags=8051<UP>
+    \tinet 100.64.0.1 --> 100.64.0.1 netmask 0xffffffff
+    """), "other utun interfaces are not mistaken for Xray TUN")
 }

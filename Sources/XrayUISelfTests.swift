@@ -732,6 +732,110 @@ func runXrayUISelfTests() {
           NSPasteboard.general.string(forType: .string) == xraySubscriptionCopyText(subscriptionOne),
           "Dashboard copySubscriptionURL copies URL to pasteboard")
 
+    // MARK: Row metadata, copy helpers, latency tones and dashboard wiring
+
+    check(xrayRowMetadataLine(alphaRow) == "VLESS · REALITY · TCP · alpha.example:443" &&
+          xrayRowMetadataLine(importedRow) == "JSON · Full JSON config",
+          "Row metadata line shows protocol, security/transport and endpoint")
+
+    let alphaTarget = XrayConfigTarget.profile(profileA)
+    let importedTarget = XrayConfigTarget.importedConfig(importedConfig)
+    check(xrayServerShareText(alphaTarget) == profileA.sourceURI &&
+          xrayServerShareText(.profile(profileDelta)) == nil &&
+          xrayServerShareText(importedTarget) == nil,
+          "Share link helper returns stored profile URI or nil")
+    check(xrayServerEndpointText(alphaTarget) == "alpha.example:443" &&
+          xrayServerEndpointText(.profile(profileDelta)) == "[2001:db8::1]:443" &&
+          xrayServerEndpointText(importedTarget) == nil,
+          "Endpoint helper formats host:port and skips pass-through configs")
+    let alphaJSON = xrayServerJSONConfigText(alphaTarget)
+    var alphaJSONValid = false
+    if let alphaJSON,
+       let raw = try? JSONSerialization.jsonObject(with: Data(alphaJSON.utf8)),
+       let object = raw as? [String: Any],
+       let outbounds = object["outbounds"] as? [Any] {
+        alphaJSONValid = !outbounds.isEmpty && alphaJSON.contains("vless")
+    }
+    check(alphaJSONValid, "JSON config helper builds Xray JSON for profiles")
+    check(xrayServerJSONConfigText(importedTarget) == importedConfig.rawJSON,
+          "JSON config helper returns raw JSON for imported configs")
+    let dashboardCopy = DashboardModel()
+    check(dashboardCopy.copyServerShareLink(for: alphaTarget) &&
+          NSPasteboard.general.string(forType: .string) == profileA.sourceURI &&
+          dashboardCopy.copyServerEndpoint(for: alphaTarget) &&
+          NSPasteboard.general.string(forType: .string) == "alpha.example:443" &&
+          dashboardCopy.copyServerJSONConfig(for: alphaTarget) &&
+          NSPasteboard.general.string(forType: .string) == alphaJSON,
+          "Dashboard copy helpers write share link, endpoint and JSON config")
+    check(!dashboardCopy.copyServerShareLink(for: importedTarget),
+          "Copy share link returns false for configs without a share URI")
+
+    check(xrayLatencyTone(for: .success(profileID: "x", latencyMs: 119)) == .good &&
+          xrayLatencyTone(for: .success(profileID: "x", latencyMs: 120)) == .fair &&
+          xrayLatencyTone(for: .success(profileID: "x", latencyMs: 249)) == .fair &&
+          xrayLatencyTone(for: .success(profileID: "x", latencyMs: 250)) == .slow &&
+          xrayLatencyTone(for: .success(profileID: "x", latencyMs: 500)) == .slow &&
+          xrayLatencyTone(for: .success(profileID: "x", latencyMs: 501)) == .bad,
+          "Latency tone buckets map <120, 120–249, 250–500 and >500ms")
+    check(xrayLatencyTone(for: .failure(profileID: "x", error: "timeout")) == .bad &&
+          xrayLatencyTone(for: .pending(profileID: "x")) == .neutral &&
+          xrayLatencyTone(for: .cancelled(profileID: "x")) == .neutral &&
+          xrayLatencyTone(for: nil) == .neutral,
+          "Failure is bad while pending, cancelled and missing pings are neutral")
+    check(xrayLatencyPillLabel(for: .success(profileID: "x", latencyMs: 91)) == "91 ms" &&
+          xrayLatencyPillLabel(for: .failure(profileID: "x", error: "timeout")) == "n/a" &&
+          xrayLatencyPillLabel(for: .pending(profileID: "x")) == "…" &&
+          xrayLatencyPillLabel(for: nil) == "n/a",
+          "Latency pill label formats ms and n/a fallbacks")
+    check(xrayPingAgeLabel(for: fixedNow, now: fixedNow) == "just now" &&
+          xrayPingAgeLabel(for: fixedNow.addingTimeInterval(-180), now: fixedNow) == "3m ago" &&
+          xrayPingAgeLabel(for: nil) == nil,
+          "Ping age label formats relative timestamps")
+
+    check(xrayAutoUpdateShortLabel(300) == "5m" &&
+          xrayAutoUpdateShortLabel(3600) == "1h" &&
+          xrayAutoUpdateShortLabel(43200) == "12h" &&
+          xrayAutoUpdateShortLabel(86400) == "24h",
+          "Short auto-update labels use compact m/h units")
+    var metaSubscription = subscriptionOne
+    metaSubscription.userInfo = XraySubscriptionUserInfo(
+        upload: 100,
+        download: 250,
+        total: 1000,
+        expire: Int64(fixedNow.timeIntervalSince1970) + 216 * 86400
+    )
+    let metaLine = xraySubscriptionMetaLine(for: metaSubscription, now: fixedNow) ?? ""
+    check(metaLine.contains("Used 350 B of 1000 B") &&
+          metaLine.contains("Expires in 216d") &&
+          metaLine.hasSuffix("ago"),
+          "Subscription meta line combines traffic, expiry and updated age")
+    check(xraySubscriptionMetaLine(for: XraySubscription(name: "Bare")) == nil &&
+          xraySubscriptionDetailLines(for: metaSubscription, now: fixedNow).count == 3,
+          "Subscription meta line hides without metadata and detail lines include update age")
+
+    var pingFavoritesCount = 0
+    let dashboardPingFav = DashboardModel()
+    dashboardPingFav.onXrayPingFavorites = { pingFavoritesCount += 1 }
+    dashboardPingFav.pingXrayFavorites()
+    check(pingFavoritesCount == 1, "Dashboard model forwards Ping Favorites callback")
+
+    var connectedServerID: String?
+    let dashboardConnect = DashboardModel()
+    dashboardConnect.onXrayConnectConfig = { connectedServerID = $0 }
+    dashboardConnect.activateXrayServer(id: "profile-a")
+    check(connectedServerID == "profile-a",
+          "Dashboard activate forwards double-click connect callback")
+
+    var fallbackSelectID: String?
+    var fallbackToggleCount = 0
+    let dashboardFallback = DashboardModel()
+    dashboardFallback.onXraySelectConfig = { fallbackSelectID = $0 }
+    dashboardFallback.onXrayToggle = { fallbackToggleCount += 1 }
+    dashboardFallback.xrayPresentation = XrayPresentation(state: .disabled, isOn: false)
+    dashboardFallback.activateXrayServer(id: "profile-b")
+    check(fallbackSelectID == "profile-b" && fallbackToggleCount == 1,
+          "Dashboard activate fallback selects then starts when Xray is off")
+
     // MARK: Manager helper lifecycle (missing helper + mock helper)
 
     let emptyManager = XrayManager(store: XrayStore(fileURL: tempStoreURL("empty")), client: missingClient)
@@ -1035,6 +1139,276 @@ func runXrayUISelfTests() {
           XraySubscriptionFetchError.hwidBlocked.description.contains("blocked") &&
           XraySubscriptionFetchError.hwidLimitReached.description.contains("limit reached"),
           "HWID server errors have clear user-facing messages")
+
+    // MARK: Menu bar Xray header and quick-access menu
+
+    let runningHeader = XrayPresentation(state: .running, isOn: true, helperReachable: true)
+    check(xrayMenuHeaderSubtitle(presentation: runningHeader,
+                                 activeName: "Germany",
+                                 pingResult: .success(profileID: "x", latencyMs: 42)) == "Running · Germany · 42 ms" &&
+          xrayMenuHeaderSubtitle(presentation: runningHeader,
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Running · Germany",
+          "Xray header subtitle shows running state, server name and optional ping")
+    let longHeaderName = "A Very Long Server Name That Would Stretch The Status Menu Wide"
+    let truncatedHeader = xrayMenuHeaderSubtitle(presentation: runningHeader,
+                                                 activeName: longHeaderName,
+                                                 pingResult: nil)
+    check(truncatedHeader.hasSuffix("…") && truncatedHeader.count < 45 && !truncatedHeader.contains("\n"),
+          "Xray header subtitle truncates long server names to keep the menu compact")
+    check(xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .starting, isOn: true),
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Starting… · Germany" &&
+          xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .starting, isOn: true),
+                                 activeName: nil,
+                                 pingResult: nil) == "Starting…",
+          "Xray header subtitle formats starting state with and without a server name")
+    check(xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .failed, lastError: "bad outbound"),
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Failed · bad outbound" &&
+          xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .failed, lastError: "line one\nline two"),
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Failed · line one line two" &&
+          xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .failed),
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Failed · Germany",
+          "Xray header subtitle formats failed state with a concise single-line error or name")
+    check(xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .disabled),
+                                 activeName: "Germany",
+                                 pingResult: nil) == "Off · Germany" &&
+          xrayMenuHeaderSubtitle(presentation: XrayPresentation(state: .disabled),
+                                 activeName: nil,
+                                 pingResult: nil) == "Off · No server selected",
+          "Xray header subtitle formats disabled state with server or empty selection")
+
+    let xrayHeaderView = MenuConnectionHeader(title: "Xray",
+                                              state: "Off · No server selected",
+                                              connected: false,
+                                              enabled: true) {}
+    check(xrayHeaderView.titleValue == "Xray" &&
+          xrayHeaderView.subtitleValue == "Off · No server selected" &&
+          xrayHeaderView.accessibilityLabel() == "Xray: Off · No server selected",
+          "MenuConnectionHeader accepts a custom Xray title and subtitle")
+    let headerToggle = xrayHeaderView.subviews.compactMap { $0 as? ConnectionToggle }.first
+    check(headerToggle?.intrinsicContentSize == MenuConnectionHeader.toggleSize &&
+          headerToggle?.frame.size == MenuConnectionHeader.toggleSize,
+          "MenuConnectionHeader uses the compact 38 × 20 pt switch geometry for Xray")
+
+    var favoriteTargetData = storeData
+    favoriteTargetData.favoriteProfileIDs = ["profile-b", "missing-id", "profile-b", "manual-1", "import-1"]
+    check(xrayFavoritePingTargets(from: favoriteTargetData) == ["profile-b", "manual-1", "import-1"] &&
+          xrayFavoritePingTargets(from: storeData).isEmpty,
+          "Favorite ping targets filter missing/duplicate IDs and preserve favorite order")
+
+    var menuData = storeData
+    menuData.subscriptions[1].isPinned = true
+    menuData.favoriteProfileIDs = ["profile-b", "manual-1"]
+    menuData.selectedProfileID = "profile-a"
+    menuData.autoConnect = true
+    menuData.sendHWID = false
+    let menuStore = XrayStore(fileURL: tempStoreURL("menu-store"))
+    try! menuStore.save(menuData)
+    let menuSocketPath = "/private/tmp/tailbar-xray-ui-menu-\(UUID().uuidString).sock"
+    let menuHandler: (XrayHelperRequest) -> XrayHelperResponse = { request in
+        switch request.action {
+        case .status:
+            return .success(id: request.id, status: XrayStatus(state: .disabled))
+        default:
+            return .failure(id: request.id, code: .invalidRequest, message: "not handled")
+        }
+    }
+    let menuHelper = XrayMockHelper(socketPath: menuSocketPath, expectedCount: 1, handler: menuHandler)
+    if let menuHelper {
+        menuHelper.start()
+        let menuManager = XrayManager(store: menuStore,
+                                      client: XrayHelperClient(socketPath: menuSocketPath,
+                                                               connectTimeout: 1,
+                                                               responseTimeout: 3))
+        menuManager.refreshStatus()
+        menuHelper.wait()
+        check(menuManager.presentation.helperReachable && menuManager.presentation.lastError == nil,
+              "Menu test helper reports a reachable, idle Xray state")
+
+        let menuDelegate = AppDelegate()
+        menuDelegate.xrayManager = menuManager
+
+        let runningStatus = try! JSONDecoder().decode(TSStatus.self,
+                                                      from: Data(#"{"BackendState":"Running"}"#.utf8))
+        let headerMenu = NSMenu()
+        menuDelegate.populateStatusMenu(headerMenu, status: runningStatus)
+        let headerViews = headerMenu.items.prefix(2).compactMap { $0.view as? MenuConnectionHeader }
+        check(headerViews.count == 2 &&
+              headerViews[0].titleValue == "Tailbar" &&
+              headerViews[1].titleValue == "Xray" &&
+              headerViews[1].subtitleValue == "Off · Alpha Reality" &&
+              headerMenu.items.dropFirst(2).first?.isSeparatorItem == true,
+              "Status menu shows Tailbar and Xray connection headers above the first separator")
+        menuDelegate.menu(headerMenu, willHighlight: headerMenu.items[0])
+        check(headerViews[0].isMenuHighlighted && !headerViews[1].isMenuHighlighted,
+              "Menu highlighting highlights the Tailbar header only")
+        menuDelegate.menu(headerMenu, willHighlight: headerMenu.items[1])
+        check(!headerViews[0].isMenuHighlighted && headerViews[1].isMenuHighlighted,
+              "Menu highlighting highlights the Xray header only")
+
+        let menu = menuDelegate.buildXrayMenu()
+        check(!menu.autoenablesItems, "Xray menu disables automatic item enabling")
+        let menuTitles = menu.items.map(\.title)
+        check(menu.items.first?.title == "Favorites" &&
+              menu.items.first?.action == nil &&
+              Array(menuTitles.prefix(3)) == ["Favorites", "★ Beta WS", "★ Zeta Manual"],
+              "Favorites section and favorite servers appear directly at the top of the Xray menu")
+
+        let pinnedIndex = menuTitles.firstIndex(of: "📌 Alpha Sub (1)")
+        let paidIndex = menuTitles.firstIndex(of: "Paid Sub (2)")
+        let importedIndex = menuTitles.firstIndex(of: "Imported (2)")
+        check(pinnedIndex != nil && paidIndex != nil && importedIndex != nil &&
+              pinnedIndex! < paidIndex! && paidIndex! < importedIndex!,
+              "Subscription submenus are grouped with pinned subscriptions first and Imported last")
+
+        let pinnedItems = menu.items[pinnedIndex!].submenu?.items ?? []
+        check(pinnedItems.first?.title == "Update Subscription" &&
+              pinnedItems.first?.target === menuDelegate &&
+              pinnedItems.first?.action == #selector(AppDelegate.refreshXraySubscriptionMenuAction(_:)) &&
+              pinnedItems.first?.representedObject as? String == "sub-2" &&
+              pinnedItems.dropFirst().first?.title == "Ping Subscription" &&
+              pinnedItems.dropFirst().first?.target === menuDelegate &&
+              pinnedItems.dropFirst().first?.action == #selector(AppDelegate.pingXraySubscriptionMenuAction(_:)) &&
+              pinnedItems.contains { $0.title == "Delta Hy2" &&
+                  $0.target === menuDelegate &&
+                  $0.action == #selector(AppDelegate.selectXrayProfileFromMenu(_:)) &&
+                  $0.representedObject as? String == "profile-delta" },
+              "Subscription submenu has Update Subscription, Ping Subscription and its servers")
+
+        let paidItems = menu.items[paidIndex!].submenu?.items ?? []
+        check(paidItems.contains { $0.title == "Alpha Reality" &&
+                  $0.state == .on &&
+                  $0.target === menuDelegate } &&
+              paidItems.contains { $0.title == "★ Beta WS" &&
+                  $0.target === menuDelegate &&
+                  $0.representedObject as? String == "profile-b" },
+              "Subscription server rows keep favorite stars, selection checkmarks and delegate targets")
+
+        let importedItems = menu.items[importedIndex!].submenu?.items ?? []
+        check(importedItems.map(\.title) == ["★ Zeta Manual", "Custom JSON"] &&
+              importedItems.allSatisfy {
+                  $0.target === menuDelegate &&
+                  $0.action == #selector(AppDelegate.selectXrayProfileFromMenu(_:))
+              },
+              "Imported submenu lists manual profiles and JSON configs")
+
+        let pingCurrent = menu.items.first { $0.title == "Ping Current" }
+        let pingFavorites = menu.items.first { $0.title == "Ping Favorites (2)" }
+        let pingAll = menu.items.first { $0.title == "Ping All" }
+        check(pingCurrent?.isEnabled == true &&
+              pingCurrent?.target === menuDelegate &&
+              pingCurrent?.action == #selector(AppDelegate.pingCurrentXrayMenuAction(_:)) &&
+              pingFavorites?.isEnabled == true &&
+              pingFavorites?.target === menuDelegate &&
+              pingFavorites?.action == #selector(AppDelegate.pingFavoritesXrayMenuAction(_:)) &&
+              pingAll?.isEnabled == true &&
+              pingAll?.target === menuDelegate &&
+              pingAll?.action == #selector(AppDelegate.pingAllXrayMenuAction(_:)),
+              "Quick ping actions are wired to Ping Current, Favorites and All")
+        check(!menu.items.contains { $0.title == "Cancel Ping…" },
+              "Cancel Ping is hidden when no ping batch is running")
+
+        let updateAll = menu.items.first { $0.title == "Update All Subscriptions" }
+        let importClipboard = menu.items.first { $0.title == "Import from Clipboard" }
+        let autoConnect = menu.items.first { $0.title == "Auto-connect Xray" }
+        let sendHWID = menu.items.first { $0.title == "Send Device ID (HWID)" }
+        let manage = menu.items.first { $0.title == "Manage Xray…" }
+        check(updateAll?.isEnabled == true &&
+              updateAll?.target === menuDelegate &&
+              updateAll?.action == #selector(AppDelegate.refreshAllXraySubscriptionsMenuAction(_:)) &&
+              importClipboard?.isEnabled == true &&
+              importClipboard?.target === menuDelegate &&
+              importClipboard?.action == #selector(AppDelegate.importXrayFromClipboardMenuAction(_:)),
+              "Update All Subscriptions and Import from Clipboard are available")
+        check(autoConnect?.state == .on &&
+              autoConnect?.target === menuDelegate &&
+              autoConnect?.action == #selector(AppDelegate.toggleXrayAutoConnectMenuAction(_:)) &&
+              sendHWID?.state == .off &&
+              sendHWID?.target === menuDelegate &&
+              sendHWID?.action == #selector(AppDelegate.toggleXraySendHWIDMenuAction(_:)),
+              "Auto-connect and HWID toggles reflect stored settings")
+        check(manage?.target === menuDelegate &&
+              manage?.action == #selector(AppDelegate.showXrayDashboard(_:)),
+              "Manage Xray footer opens the Dashboard on the Xray tab")
+
+        func flattenedMenuItems(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { item in
+                [item] + (item.submenu.map(flattenedMenuItems) ?? [])
+            }
+        }
+        let actionable = flattenedMenuItems(menu).filter { $0.action != nil && $0.submenu == nil }
+        check(!actionable.isEmpty && actionable.allSatisfy { $0.target === menuDelegate },
+              "Every actionable Xray menu item has the delegate as its explicit target")
+
+        try! menuManager.setAutoConnect(false)
+        try! menuManager.setSendHWID(true)
+        let toggledMenu = menuDelegate.buildXrayMenu()
+        check(toggledMenu.items.first { $0.title == "Auto-connect Xray" }?.state == .off &&
+              toggledMenu.items.first { $0.title == "Send Device ID (HWID)" }?.state == .on,
+              "Xray menu checkmarks follow toggled Auto-connect and HWID settings")
+
+        let pingResults = ["profile-a": XrayPingResult.success(profileID: "profile-a", latencyMs: 42)]
+        let runningPresentation = XrayPresentation(state: .running,
+                                                   isOn: true,
+                                                   configId: "profile-a",
+                                                   helperReachable: true)
+        let pingMenu = menuDelegate.buildXrayMenu(snapshot: menuData,
+                                                  presentation: runningPresentation,
+                                                  pingResults: pingResults)
+        let pingCurrentWithLatency = pingMenu.items.first { $0.title == "Ping Current (42 ms)" }
+        check(pingCurrentWithLatency?.isEnabled == true &&
+              pingCurrentWithLatency?.target === menuDelegate,
+              "Ping Current includes the known latency in its title")
+
+        let cancelPresentation = XrayPresentation(state: .running,
+                                                  isOn: true,
+                                                  configId: "profile-a",
+                                                  helperReachable: true,
+                                                  isPinging: true)
+        let cancelMenu = menuDelegate.buildXrayMenu(snapshot: menuData,
+                                                    presentation: cancelPresentation,
+                                                    pingResults: pingResults)
+        let cancelItem = cancelMenu.items.first { $0.title == "Cancel Ping…" }
+        check(cancelItem?.target === menuDelegate &&
+              cancelItem?.action == #selector(AppDelegate.cancelXrayPingMenuAction(_:)) &&
+              !cancelMenu.items.contains { $0.title == "Ping Current" || $0.title == "Ping All" },
+              "Cancel Ping… replaces ping actions while a ping batch is running")
+
+        let unavailableMenu = menuDelegate.buildXrayMenu(
+            snapshot: menuData,
+            presentation: XrayPresentation(state: .disabled, helperReachable: false),
+            pingResults: [:]
+        )
+        check(unavailableMenu.items.first?.title == "Helper unavailable" &&
+              unavailableMenu.items.first?.isEnabled == false,
+              "Unreachable helper shows a compact disabled warning line at the top")
+        let errorMenu = menuDelegate.buildXrayMenu(
+            snapshot: menuData,
+            presentation: XrayPresentation(state: .failed, lastError: "boom", helperReachable: true),
+            pingResults: [:]
+        )
+        check(errorMenu.items.first?.title == "Error: boom" &&
+              errorMenu.items.first?.isEnabled == false,
+              "Last error shows a concise disabled error line at the top")
+
+        let emptyMenu = menuDelegate.buildXrayMenu(
+            snapshot: XrayStoreData(),
+            presentation: XrayPresentation(state: .disabled, helperReachable: true),
+            pingResults: [:]
+        )
+        check(emptyMenu.items.first { $0.title == "No servers imported" }?.isEnabled == false &&
+              emptyMenu.items.first { $0.title == "Ping All" }?.isEnabled == false &&
+              emptyMenu.items.contains { $0.title == "Ping Current" && !$0.isEnabled } &&
+              !emptyMenu.items.contains { $0.title.hasPrefix("Ping Favorites") } &&
+              !emptyMenu.items.contains { $0.title == "Update All Subscriptions" },
+              "Empty store shows No servers imported and disables unavailable ping actions")
+    } else {
+        check(false, "Could not create Xray menu mock helper socket")
+    }
 }
 
 private final class XrayMockHelper {

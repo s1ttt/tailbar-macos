@@ -769,6 +769,12 @@ final class XrayManager {
         pingProfiles(ids: xraySubscriptionTargetIDs(from: snapshot, subscriptionID: id))
     }
 
+    /// Pings only the favorited profiles and imported configs that still exist.
+    func pingFavorites() {
+        let snapshot = data
+        pingProfiles(ids: xrayFavoritePingTargets(from: snapshot))
+    }
+
     func pingProfiles(ids: [String]) {
         let snapshot = data
         var seen = Set<String>()

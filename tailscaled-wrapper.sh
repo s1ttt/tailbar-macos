@@ -1,27 +1,14 @@
 #!/bin/bash
-# tailscaled reads HTTP(S)_PROXY only when the process starts. The bootstrap
-# proxy can appear after this LaunchDaemon starts or move between clients, so
-# keep the wrapper alive and restart only the child daemon when its endpoint
-# changes.
-#
-# INCY exposes a mixed HTTP/SOCKS listener on :10808 when it runs in
-# "Only proxy" mode. Happ uses :10808, :10809, or :10820. All three are usable
-# as an HTTP CONNECT proxy for tailscaled's control-plane and DERP traffic.
+# Runs tailscaled directly (no external local proxy) and keeps it healthy.
 #
 # By default (TAILBAR_FOLLOW_APP=1), the wrapper ties tailscaled's lifetime to
 # the Tailbar app: tailscaled starts when Tailbar is running and is stopped
 # cleanly once Tailbar quits (or crashes), so no background daemon lingers when
 # the menu bar app is closed. Set TAILBAR_FOLLOW_APP=0 for headless operation.
 #
-# Proxy transitions are debounced so brief Happ/INCY reconnects on mobile
-# networks do not cause a tailscaled restart storm.
-#
-# A TUN client that flips the default route between the uplink and its own
-# interface can make magicsock's UDP read fail with "network is unreachable".
-# That receive function then exits and tailscaled never restarts it ("The
-# MagicSock function ReceiveIPv4 is not running"). Only a new daemon process
-# recovers, so restart the child when the warning persists while Running.
-
+# It also records the route mode marker written by the built-in Xray helper
+# and restarts the child if Homebrew upgrades tailscale or if magicsock's UDP
+# receive function stops running while Tailscale reports Running.
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
@@ -33,13 +20,8 @@ FOLLOW_APP="${TAILBAR_FOLLOW_APP:-1}"
 XRAY_MARKER="${TAILBAR_XRAY_STATE_DIR:-/Library/Application Support/Tailbar/xray}/routes-ready.json"
 
 child_pid=""
-active_proxy=""
 active_target=""
-pending_proxy=""
-proxy_change_polls=0
 active_route_mode=""
-pending_route_mode=""
-route_mode_polls=0
 route_restart_streak=0
 route_restart_window=0
 last_route_restart=0
@@ -75,21 +57,11 @@ app_running() {
   /usr/bin/pgrep -x Tailbar >/dev/null 2>&1
 }
 
-bootstrap_proxy() {
-  for port in 10808 10809 10820; do
-    if /usr/bin/nc -z -G 1 -w 1 127.0.0.1 "$port" </dev/null >/dev/null 2>&1; then
-      printf 'http://127.0.0.1:%s' "$port"
-      return 0
-    fi
-  done
-  return 1
-}
-
 current_route_mode() {
   if [ -f "$XRAY_MARKER" ]; then
     printf 'xray'
   else
-    printf 'legacy'
+    printf 'direct'
   fi
 }
 
@@ -141,24 +113,13 @@ current_binary_target() {
 }
 
 start_child() {
-  local proxy="$1" route_mode="${2:-legacy}"
-  if [ -n "$proxy" ]; then
-    export HTTP_PROXY="$proxy"
-    export HTTPS_PROXY="$proxy"
-    log "starting tailscaled with proxy $proxy"
-  else
-    unset HTTP_PROXY HTTPS_PROXY
-    log "starting tailscaled (direct, no local proxy)"
-  fi
+  local route_mode="${1:-direct}"
+  unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy
+  log "starting tailscaled directly"
   "$TAILSCALED" &
   child_pid=$!
-  active_proxy="$proxy"
   active_target="$(current_binary_target)"
   active_route_mode="$route_mode"
-  pending_proxy=""
-  proxy_change_polls=0
-  pending_route_mode=""
-  route_mode_polls=0
   stuck_polls=0
   healthy_polls=0
 }
@@ -176,9 +137,6 @@ while true; do
           log "Tailbar is not running; stopping tailscaled"
           disconnect_if_running
           stop_child
-          active_proxy=""
-          pending_proxy=""
-          proxy_change_polls=0
           stuck_polls=0
           healthy_polls=0
           stuck_restarts=0
@@ -193,81 +151,56 @@ while true; do
   fi
 
   route_mode="$(current_route_mode)"
-  proxy="$(bootstrap_proxy || true)"
 
   if [ -z "$child_pid" ] || ! kill -0 "$child_pid" 2>/dev/null; then
     stop_child
-    start_child "$proxy" "$route_mode"
+    start_child "$route_mode"
     sleep 5
     continue
   fi
 
-  # Detect Homebrew `brew upgrade tailscale` changing the /opt/homebrew/opt/tailscale
+  # Detect Homebrew `brew upgrade tailscale` changing /opt/homebrew/opt/tailscale
   # symlink and restart tailscaled automatically onto the new binary (no sudo prompt).
   bin_target="$(current_binary_target)"
   if [ -n "$bin_target" ] && [ -n "$active_target" ] && [ "$bin_target" != "$active_target" ] && [ -x "$TAILSCALED" ]; then
     log "tailscaled binary changed ($active_target -> $bin_target); restarting child"
     disconnect_if_running
     stop_child
-    start_child "$proxy" "$route_mode"
+    start_child "$route_mode"
     sleep 5
     continue
   fi
 
-  if [ "$proxy" != "$active_proxy" ]; then
-    if [ "$proxy" = "$pending_proxy" ]; then
-      proxy_change_polls=$((proxy_change_polls + 1))
-    else
-      pending_proxy="$proxy"
-      proxy_change_polls=1
-    fi
-    # Proxy loss gets a longer debounce (~20 s) so Happ/INCY reconnects on
-    # mobile links do not trigger a kill/restart storm. A newly available proxy
-    # needs 2 consecutive polls (~10 s) to confirm the listener is stable.
-    required_polls=2
-    if [ -z "$proxy" ]; then
-      required_polls=4
-    fi
-    if [ "$proxy_change_polls" -ge "$required_polls" ]; then
-      log "proxy changed ($active_proxy -> ${proxy:-direct}) after $proxy_change_polls polls; restarting tailscaled"
+  # Route-mode switches (Direct <-> Xray) are handled by Tailscale's own
+  # network monitor: it rebinds sockets when the default/interface set
+  # changes. Never kill tailscaled here: restarting it during a connect or
+  # login races `tailscale up` and produces EOF / missing-socket alerts.
+  if [ "$route_mode" != "$active_route_mode" ]; then
+    log "route mode changed ($active_route_mode -> $route_mode); keeping tailscaled running"
+    active_route_mode="$route_mode"
+  fi
+
+  if receive_func_stuck; then
+    stuck_polls=$((stuck_polls + 1))
+    healthy_polls=0
+    now=$(date +%s)
+    # Persistent for ~15 s, at most 3 restarts in a row and 60 s apart: if the
+    # TUN keeps flapping, restarting more often would not help.
+    if [ "$stuck_polls" -ge 3 ] && [ "$stuck_restarts" -lt 3 ] && [ $((now - last_stuck_restart)) -ge 60 ]; then
+      log "magicsock receive function stopped; restarting tailscaled"
+      stuck_restarts=$((stuck_restarts + 1))
+      last_stuck_restart=$now
+      stuck_polls=0
       stop_child
-      start_child "$proxy" "$route_mode"
+      continue
     fi
   else
-    pending_proxy=""
-    proxy_change_polls=0
-
-    # Route-mode switches (Xray <-> legacy) are handled by Tailscale's own
-    # network monitor: it rebinds sockets when the default/interface set
-    # changes. Never kill tailscaled here: restarting it during a connect or
-    # login races `tailscale up` and produces EOF / missing-socket alerts.
-    if [ "$route_mode" != "$active_route_mode" ]; then
-      log "route mode changed ($active_route_mode -> $route_mode); keeping tailscaled running"
-      active_route_mode="$route_mode"
-    fi
-
-    if receive_func_stuck; then
-      stuck_polls=$((stuck_polls + 1))
-      healthy_polls=0
-      now=$(date +%s)
-      # Persistent for ~15 s, at most 3 restarts in a row and 60 s apart: if the
-      # TUN keeps flapping, restarting more often would not help.
-      if [ "$stuck_polls" -ge 3 ] && [ "$stuck_restarts" -lt 3 ] && [ $((now - last_stuck_restart)) -ge 60 ]; then
-        log "magicsock receive function stopped; restarting tailscaled"
-        stuck_restarts=$((stuck_restarts + 1))
-        last_stuck_restart=$now
-        stuck_polls=0
-        stop_child
-        continue
-      fi
-    else
-      stuck_polls=0
-      healthy_polls=$((healthy_polls + 1))
-      if [ "$healthy_polls" -ge 12 ]; then
-        stuck_restarts=0
-        route_restart_streak=0
-        route_restart_window=0
-      fi
+    stuck_polls=0
+    healthy_polls=$((healthy_polls + 1))
+    if [ "$healthy_polls" -ge 12 ]; then
+      stuck_restarts=0
+      route_restart_streak=0
+      route_restart_window=0
     fi
   fi
 
