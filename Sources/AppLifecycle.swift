@@ -177,6 +177,7 @@ extension AppDelegate {
         }
         controller.showWindow(nil)
         controller.window?.deminiaturize(nil)
+        controller.ensureVisibleFrame()
         controller.window?.makeKeyAndOrderFront(nil)
         controller.window?.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)

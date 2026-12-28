@@ -965,16 +965,48 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
     var onOpenSettings: (() -> Void)?
     var onClose: (() -> Void)?
 
+    static let frameAutosaveName = "TailbarWindowV1"
+    static let defaultSize = NSSize(width: 900, height: 520)
+    static let minimumSize = NSSize(width: 840, height: 500)
+
+    static func clampedWindowFrame(_ frame: NSRect,
+                                   visibleFrame: NSRect,
+                                   defaultSize: NSSize = defaultSize,
+                                   minSize: NSSize = minimumSize) -> NSRect {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else { return frame }
+        let maxW = visibleFrame.width
+        let maxH = visibleFrame.height
+        let minW = min(minSize.width, maxW)
+        let minH = min(minSize.height, maxH)
+
+        // If a saved/restored frame overlaps the macOS menu bar while filling the screen
+        // (e.g. a wedged full-screen transition on an accessory app), reset to a centered default.
+        if frame.maxY > visibleFrame.maxY + 1 && frame.height >= maxH - 1 {
+            let width = min(max(defaultSize.width, minW), maxW)
+            let height = min(max(defaultSize.height, minH), maxH)
+            let x = visibleFrame.minX + floor((maxW - width) / 2)
+            let y = visibleFrame.minY + floor((maxH - height) / 2)
+            return NSRect(x: x, y: y, width: width, height: height)
+        }
+
+        let width = min(max(frame.width, minW), maxW)
+        let height = min(max(frame.height, minH), maxH)
+        let x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - width)
+        let y = min(max(frame.minY, visibleFrame.minY), visibleFrame.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520),
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Tailbar"
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
-        window.minSize = NSSize(width: 840, height: 500)
+        window.minSize = Self.minimumSize
         window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.managed, .fullScreenPrimary]
-        window.setFrameAutosaveName("TailbarWindowV1")
+        // Accessory/LSUIElement apps switching to .regular on demand can wedge macOS
+        // WindowServer into a menu-bar-overlapping fullscreen geometry if .fullScreenPrimary is set.
+        window.collectionBehavior = [.managed, .fullScreenNone]
         super.init(window: window)
         window.delegate = self
         window.contentView = NSHostingView(rootView: DashboardView(model: model))
@@ -982,7 +1014,25 @@ final class DashboardController: NSWindowController, NSWindowDelegate, NSToolbar
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
-        window.center()
+        let restored = window.setFrameUsingName(Self.frameAutosaveName)
+        window.setFrameAutosaveName(Self.frameAutosaveName)
+        if !restored {
+            window.center()
+        }
+        ensureVisibleFrame()
+    }
+
+    func ensureVisibleFrame() {
+        guard let window else { return }
+        if window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        }
+        guard let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let clamped = Self.clampedWindowFrame(window.frame, visibleFrame: screen.visibleFrame)
+        if clamped != window.frame {
+            window.setFrame(clamped, display: true)
+            window.saveFrame(usingName: Self.frameAutosaveName)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -119,6 +119,27 @@ func runInterfaceSelfTests() {
           DashboardMetrics.cardPadding == 14 && DashboardMetrics.listRowVerticalPadding == 6,
           "dashboard panes share consistent native padding metrics")
 
+    let visibleScreen = NSRect(x: 0, y: 60, width: 1440, height: 815)
+    let normalDashboardFrame = NSRect(x: 200, y: 200, width: 920, height: 560)
+    check(DashboardController.clampedWindowFrame(normalDashboardFrame, visibleFrame: visibleScreen) == normalDashboardFrame,
+          "normal dashboard frame inside visibleFrame is preserved unchanged")
+    let wedgedFullscreenFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let healedFullscreenFrame = DashboardController.clampedWindowFrame(wedgedFullscreenFrame, visibleFrame: visibleScreen)
+    check(healedFullscreenFrame.size == DashboardController.defaultSize &&
+          healedFullscreenFrame.maxY <= visibleScreen.maxY &&
+          healedFullscreenFrame.minY >= visibleScreen.minY,
+          "wedged fullscreen dashboard frame overlapping menu bar resets to centered default inside visibleFrame")
+    let underMenuBarFrame = NSRect(x: 100, y: 400, width: 900, height: 520)
+    let clampedMenuBarFrame = DashboardController.clampedWindowFrame(underMenuBarFrame, visibleFrame: visibleScreen)
+    check(clampedMenuBarFrame.maxY == visibleScreen.maxY &&
+          clampedMenuBarFrame.size == underMenuBarFrame.size,
+          "dashboard frame partially overlapping the menu bar is clamped below visibleFrame.maxY")
+    let offscreenFrame = NSRect(x: 2000, y: -400, width: 900, height: 520)
+    let clampedOffscreen = DashboardController.clampedWindowFrame(offscreenFrame, visibleFrame: visibleScreen)
+    check(clampedOffscreen.minX >= visibleScreen.minX && clampedOffscreen.maxX <= visibleScreen.maxX &&
+          clampedOffscreen.minY >= visibleScreen.minY && clampedOffscreen.maxY <= visibleScreen.maxY,
+          "off-screen dashboard frame is clamped back inside visibleFrame")
+
     check(SettingsWindowLayout.contentWidth == 600 &&
           SettingsWindowLayout.horizontalPadding == 24 &&
           SettingsWindowLayout.labelColumnWidth == 124 &&
