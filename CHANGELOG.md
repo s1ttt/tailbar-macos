@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.13.1 — menu bar quick Exit Node toggle, account avatar, live updates and window frame fix (2026-12-29)
+
+- **Quick Exit Node toggle in the menu bar:** added a compact `Exit Node`
+  toggle row right between `Tailbar` and `Xray` in the menu bar header. It
+  remembers the last exit node chosen in the `Exit Nodes >` submenu (or picks
+  the first online exit node automatically) and hides itself when the tailnet
+  has no exit nodes.
+- **Native-matched account avatar:** replaced `NSMenuItem.subtitle` (which
+  macOS 26+ suppresses `item.image` on) with a 2-line `attributedTitle` and a
+  2× Retina circular `CGImage` avatar that asynchronously fetches and caches
+  the Tailscale account's `ProfilePicURL` with a circular monogram fallback.
+- **Live in-place menu bar updates:** status headers (`Tailbar`, `Exit Node`,
+  `Xray`), account avatar/title, and submenu enabled states now update live
+  while the menu bar dropdown is open — transitions like `Updating…` →
+  `Connected` happen immediately without closing and reopening the menu.
+- **Dashboard window geometry fix:** disabled `.fullScreenPrimary` on the
+  accessory Dashboard window and clamped restored/shown window frames inside
+  `screen.visibleFrame` (auto-healing wedged full-screen frames that overlapped
+  the macOS menu bar).
+- **Tests:** all app/Xray/updater self-tests and watchdog routing checks pass.
+  Version `0.13.1` (build `25`).
+
 ## 0.13.0 — menu bar Xray control center, INCY-inspired Xray tab and native-matched icon (2026-12-24)
 
 - **Menu bar Xray control center:** compact native-scale `Tailbar` and `Xray`
