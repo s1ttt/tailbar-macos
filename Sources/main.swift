@@ -131,6 +131,7 @@ struct TSStatus: Decodable {
 struct TSUser: Decodable {
     let LoginName: String?
     let DisplayName: String?
+    let ProfilePicURL: String?
 }
 
 // MARK: - debug prefs model (undocumented but stable enough for local UI state)
@@ -265,6 +266,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var refreshAgain = false
     var stateRevision = 0
     var trackingMenu = false
+    weak var liveTailbarHeader: MenuConnectionHeader?
+    weak var liveExitNodeHeader: MenuConnectionHeader?
+    weak var liveXrayHeader: MenuConnectionHeader?
+    weak var liveAccountItem: NSMenuItem?
+    weak var liveNetworkItem: NSMenuItem?
+    weak var liveExitNodesItem: NSMenuItem?
     var commandInProgress = false
     var animationTimer: Timer?
     var animationFrame = 0
@@ -407,7 +414,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.currentPrefs = prefs
                 self.currentProfiles = profiles
                 self.routeStatus = route
-                if !self.trackingMenu { self.rebuildMenu(status: status) }
+                self.rebuildMenu(status: status)
                 self.applyIconUpdate(status: status)
                 self.updateDashboard()
                 self.refreshing = false
@@ -617,8 +624,113 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: menu
 
     func rebuildMenu(status: TSStatus?) {
-        guard !trackingMenu, let menu = statusMenu else { return }
+        guard let menu = statusMenu else { return }
+        if trackingMenu {
+            updateOpenMenuInPlace(menu, status: status)
+            return
+        }
         populateStatusMenu(menu, status: status)
+    }
+
+    /// Updates live status headers, avatar and enabled states in place while
+    /// the menu is open (without mutating `menu.items`), so "Updating…" /
+    /// "Starting service…" transitions smoothly to "Connected" without
+    /// requiring the user to close and reopen the menu bar dropdown.
+    func updateOpenMenuInPlace(_ menu: NSMenu, status: TSStatus?) {
+        let startingService = status == nil && Date().timeIntervalSince(launchDate) < 15
+        let state = currentPrefs?.LoggedOut == true ? "NeedsLogin" : (status?.backendState ?? (startingService ? "StartingService" : "Unknown"))
+        let busy = loginInProgress || commandInProgress
+        let title = busy ? "Updating…" : (["Running": "Connected", "Stopped": "Disconnected", "Starting": "Connecting…", "StartingService": "Starting service…", "NeedsLogin": "Needs login"][state] ?? state)
+
+        liveTailbarHeader?.update(
+            state: title,
+            connected: state == "Running",
+            enabled: !busy && ["Running", "Stopped", "NeedsLogin"].contains(state)
+        ) { [weak self, weak menu] in
+            menu?.cancelTracking()
+            guard let self = self else { return }
+            if state == "NeedsLogin" { self.startConnectOrLogin() }
+            else { self.toggleConnection(NSMenuItem()) }
+        }
+
+        if let exitHeader = liveExitNodeHeader {
+            if let quickExit = resolveQuickExitNode(
+                status: status,
+                preferredTarget: UserDefaults.standard.string(forKey: "TailbarLastExitNodeTarget")
+            ) {
+                let exitSubtitle: String
+                if busy {
+                    exitSubtitle = "Updating…"
+                } else if quickExit.active {
+                    exitSubtitle = quickExit.online ? "Active · \(quickExit.name)" : "\(quickExit.name) (offline)"
+                } else if !quickExit.online {
+                    exitSubtitle = "Off · \(quickExit.name) (offline)"
+                } else {
+                    exitSubtitle = "Off · \(quickExit.name)"
+                }
+                let exitEnabled = !busy && state == "Running" && (quickExit.active || (quickExit.online && !quickExit.targetIP.isEmpty))
+                exitHeader.update(
+                    state: exitSubtitle,
+                    connected: quickExit.active && state == "Running",
+                    enabled: exitEnabled
+                ) { [weak self, weak menu] in
+                    menu?.cancelTracking()
+                    guard let self = self else { return }
+                    self.applyExitNode(target: quickExit.active ? "" : quickExit.targetIP)
+                }
+            } else {
+                exitHeader.update(state: "Unavailable", connected: false, enabled: false) {}
+            }
+        }
+
+        if let xrayHeader = liveXrayHeader {
+            let xrayPresentation = xrayManager.presentation
+            let xraySnapshot = xrayManager.data
+            let selectedXrayID = xraySnapshot.selectedProfileID
+            let selectedXrayName = xraySnapshot.resolveConfig(id: selectedXrayID)?.displayName
+            let xrayDisplayName = xrayPresentation.activeConfigName ?? selectedXrayName
+            let xrayPingID = xrayPresentation.configId ?? selectedXrayID
+            let xrayPingResult = xrayPingID.flatMap { xrayManager.pingResult(for: $0) }
+            let xraySubtitle = xrayMenuHeaderSubtitle(presentation: xrayPresentation,
+                                                      activeName: xrayDisplayName,
+                                                      pingResult: xrayPingResult)
+            let xrayHeaderEnabled = !xrayPresentation.isBusy
+                && xrayPresentation.helperReachable
+                && (xrayPresentation.isOn || selectedXrayID != nil)
+            xrayHeader.update(
+                state: xraySubtitle,
+                connected: xrayPresentation.isOn,
+                enabled: xrayHeaderEnabled
+            ) { [weak self, weak menu] in
+                menu?.cancelTracking()
+                guard let self = self else { return }
+                if !xrayPresentation.isOn && selectedXrayID == nil {
+                    self.showXrayDashboard(nil)
+                } else {
+                    self.toggleXrayMenuAction(NSMenuItem())
+                }
+            }
+        }
+
+        if let accountItem = liveAccountItem {
+            let selfUser = status?.selfNode?.UserID.flatMap { status?.user?[String($0)] }
+            let accountName = currentProfiles.first(where: { $0.selected })?.account ?? selfUser?.LoginName ?? status?.currentTailnet?.Name ?? "Account"
+            let tailnetName = status?.currentTailnet?.Name ?? selfUser?.DisplayName ?? "Account"
+            let profilePicURL = selfUser?.ProfilePicURL
+            AccountAvatarCache.shared.fetchIfNeeded(urlString: profilePicURL) { [weak self] in
+                guard let self else { return }
+                self.rebuildMenu(status: self.currentStatus)
+            }
+            accountItem.attributedTitle = makeAccountMenuAttributedTitle(primary: accountName, secondary: tailnetName)
+            accountItem.image = makeAccountAvatarImage(
+                for: selfUser?.DisplayName ?? accountName,
+                photo: AccountAvatarCache.shared.cachedPhoto(for: profilePicURL)
+            )
+        }
+
+        let hasPeers = !(status?.peer?.isEmpty ?? true)
+        liveNetworkItem?.isEnabled = state == "Running" && hasPeers
+        liveExitNodesItem?.isEnabled = state == "Running" && !busy
     }
 
     /// Repopulates the persistent status menu in place. Never assign
@@ -630,21 +742,60 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         if menu.delegate == nil { menu.delegate = self }
         menu.removeAllItems()
+        liveTailbarHeader = nil
+        liveExitNodeHeader = nil
+        liveXrayHeader = nil
+        liveAccountItem = nil
+        liveNetworkItem = nil
+        liveExitNodesItem = nil
         let startingService = status == nil && Date().timeIntervalSince(launchDate) < 15
         let state = currentPrefs?.LoggedOut == true ? "NeedsLogin" : (status?.backendState ?? (startingService ? "StartingService" : "Unknown"))
         let busy = loginInProgress || commandInProgress
         let title = busy ? "Updating…" : (["Running": "Connected", "Stopped": "Disconnected", "Starting": "Connecting…", "StartingService": "Starting service…", "NeedsLogin": "Needs login"][state] ?? state)
         let header = NSMenuItem()
-        header.view = MenuConnectionHeader(state: title, connected: state == "Running",
+        let tailbarView = MenuConnectionHeader(state: title, connected: state == "Running",
             enabled: !busy && ["Running", "Stopped", "NeedsLogin"].contains(state)) { [weak self, weak menu] in
                 menu?.cancelTracking()
                 guard let self = self else { return }
                 if state == "NeedsLogin" { self.startConnectOrLogin() }
                 else { self.toggleConnection(NSMenuItem()) }
             }
+        header.view = tailbarView
+        liveTailbarHeader = tailbarView
         menu.addItem(header)
 
-        // Xray quick toggle right beneath Tailbar so the tunnel can be
+        // Exit Node quick toggle right between Tailbar and Xray; the node itself
+        // is chosen in the existing `Exit Nodes` submenu below and remembered.
+        if let quickExit = resolveQuickExitNode(
+            status: status,
+            preferredTarget: UserDefaults.standard.string(forKey: "TailbarLastExitNodeTarget")
+        ) {
+            let exitSubtitle: String
+            if busy {
+                exitSubtitle = "Updating…"
+            } else if quickExit.active {
+                exitSubtitle = quickExit.online ? "Active · \(quickExit.name)" : "\(quickExit.name) (offline)"
+            } else if !quickExit.online {
+                exitSubtitle = "Off · \(quickExit.name) (offline)"
+            } else {
+                exitSubtitle = "Off · \(quickExit.name)"
+            }
+            let exitHeaderEnabled = !busy && state == "Running" && (quickExit.active || (quickExit.online && !quickExit.targetIP.isEmpty))
+            let exitHeader = NSMenuItem()
+            let exitView = MenuConnectionHeader(title: "Exit Node",
+                state: exitSubtitle,
+                connected: quickExit.active && state == "Running",
+                enabled: exitHeaderEnabled) { [weak self, weak menu] in
+                    menu?.cancelTracking()
+                    guard let self = self else { return }
+                    self.applyExitNode(target: quickExit.active ? "" : quickExit.targetIP)
+                }
+            exitHeader.view = exitView
+            liveExitNodeHeader = exitView
+            menu.addItem(exitHeader)
+        }
+
+        // Xray quick toggle right beneath Tailbar/Exit Node so the tunnel can be
         // switched without opening the Xray submenu or Dashboard.
         let xrayPresentation = xrayManager.presentation
         let xraySnapshot = xrayManager.data
@@ -660,7 +811,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             && xrayPresentation.helperReachable
             && (xrayPresentation.isOn || selectedXrayID != nil)
         let xrayHeader = NSMenuItem()
-        xrayHeader.view = MenuConnectionHeader(title: "Xray",
+        let xrayView = MenuConnectionHeader(title: "Xray",
             state: xraySubtitle,
             connected: xrayPresentation.isOn,
             enabled: xrayHeaderEnabled) { [weak self, weak menu] in
@@ -672,14 +823,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.toggleXrayMenuAction(NSMenuItem())
                 }
             }
+        xrayHeader.view = xrayView
+        liveXrayHeader = xrayView
         menu.addItem(xrayHeader)
         menu.addItem(.separator())
 
-        let accountName = currentProfiles.first(where: { $0.selected })?.account ?? status?.currentTailnet?.Name ?? "Account"
+        let selfUser = status?.selfNode?.UserID.flatMap { status?.user?[String($0)] }
+        let accountName = currentProfiles.first(where: { $0.selected })?.account ?? selfUser?.LoginName ?? status?.currentTailnet?.Name ?? "Account"
+        let tailnetName = status?.currentTailnet?.Name ?? selfUser?.DisplayName ?? "Account"
+        let profilePicURL = selfUser?.ProfilePicURL
+        AccountAvatarCache.shared.fetchIfNeeded(urlString: profilePicURL) { [weak self] in
+            guard let self else { return }
+            self.rebuildMenu(status: self.currentStatus)
+        }
         let account = NSMenuItem(title: accountName, action: nil, keyEquivalent: "")
-        account.subtitle = status?.currentTailnet?.Name ?? "Account"
-        account.image = makeAccountAvatarImage(for: accountName)
+        account.attributedTitle = makeAccountMenuAttributedTitle(primary: accountName, secondary: tailnetName)
+        account.image = makeAccountAvatarImage(
+            for: selfUser?.DisplayName ?? accountName,
+            photo: AccountAvatarCache.shared.cachedPhoto(for: profilePicURL)
+        )
         account.submenu = buildAccountMenu()
+        liveAccountItem = account
         menu.addItem(account)
         menu.addItem(.separator())
 
@@ -700,12 +864,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for peer in peers { devices.addItem(peerMenuItem(peer)) }
         network.submenu = devices
         network.isEnabled = state == "Running" && !peers.isEmpty
+        liveNetworkItem = network
         menu.addItem(network)
         menu.addItem(.separator())
 
         let exit = NSMenuItem(title: "Exit Nodes", action: nil, keyEquivalent: "")
         exit.submenu = buildExitNodeMenu(status: status)
         exit.isEnabled = state == "Running" && !busy
+        liveExitNodesItem = exit
         menu.addItem(exit)
         let xrayItem = NSMenuItem(title: "Xray", action: nil, keyEquivalent: "")
         xrayItem.submenu = buildXrayMenu()
@@ -1132,7 +1298,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func selectExitNode(_ sender: NSMenuItem) {
-        guard !commandInProgress, !loginInProgress, let target = sender.representedObject as? String else { return }
+        guard let target = sender.representedObject as? String else { return }
+        applyExitNode(target: target)
+    }
+
+    func applyExitNode(target: String) {
+        guard !commandInProgress, !loginInProgress else { return }
+        if !target.isEmpty {
+            UserDefaults.standard.set(target, forKey: "TailbarLastExitNodeTarget")
+        }
         commandInProgress = true
         updateDashboard()
         let allowLAN = currentPrefs?.ExitNodeAllowLANAccess == true

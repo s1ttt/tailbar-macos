@@ -81,11 +81,40 @@ func runInterfaceSelfTests() {
     check(persistentMenu.items.count == itemCountWhileTracking &&
           persistentMenu.items.first === firstItemWhileTracking,
           "status menu is not mutated while menu tracking is active")
+    check(menuDelegate.liveTailbarHeader?.subtitleValue == "Starting service…" &&
+          menuDelegate.liveTailbarHeader?.toggleOn == false,
+          "open status menu updates Tailbar header state live without closing")
+    menuDelegate.rebuildMenu(status: try? JSONDecoder().decode(TSStatus.self, from: fixture))
+    check(menuDelegate.liveTailbarHeader?.subtitleValue == "Connected" &&
+          menuDelegate.liveTailbarHeader?.toggleOn == true &&
+          menuDelegate.liveExitNodeHeader?.subtitleValue == "Active · demo-exit" &&
+          menuDelegate.liveExitNodeHeader?.toggleOn == true,
+          "open status menu transitions live from Starting/Updating to Connected and Active Exit Node")
     menuDelegate.trackingMenu = false
     menuDelegate.menuNeedsUpdate(persistentMenu)
     check(menuDelegate.statusItem.menu === persistentMenu &&
           persistentMenu.items.contains { $0.title == "Open Tailbar" },
           "menuNeedsUpdate repopulates the attached status menu in place")
+
+    let decodedFixture = try? JSONDecoder().decode(TSStatus.self, from: fixture)
+    let resolvedActiveExit = resolveQuickExitNode(status: decodedFixture, preferredTarget: nil)
+    check(resolvedActiveExit?.name == "demo-exit" && resolvedActiveExit?.active == true && resolvedActiveExit?.online == true,
+          "quick exit node resolves active exit node from status")
+    let multiExitFixture = Data(#"{"BackendState":"Running","Peer":{"a":{"ID":"e1","HostName":"alpha","TailscaleIPs":["100.64.0.10"],"Online":true,"ExitNodeOption":true},"b":{"ID":"e2","HostName":"homelab","TailscaleIPs":["100.64.0.20"],"Online":true,"ExitNodeOption":true}}}"#.utf8)
+    let decodedMultiExit = try? JSONDecoder().decode(TSStatus.self, from: multiExitFixture)
+    check(resolveQuickExitNode(status: decodedMultiExit, preferredTarget: "100.64.0.20")?.name == "homelab",
+          "quick exit node honors preferred/last-selected exit node target")
+    check(resolveQuickExitNode(status: decodedMultiExit, preferredTarget: nil)?.name == "alpha",
+          "quick exit node falls back to first online exit node when no preference is stored")
+    let noExitFixture = Data(#"{"BackendState":"Running","Peer":{"a":{"ID":"p1","HostName":"laptop","TailscaleIPs":["100.64.0.10"],"Online":true,"ExitNodeOption":false}}}"#.utf8)
+    check(resolveQuickExitNode(status: try? JSONDecoder().decode(TSStatus.self, from: noExitFixture), preferredTarget: nil) == nil,
+          "quick exit node hides header toggle when tailnet has no exit nodes")
+    let avatarImg = makeAccountAvatarImage(for: "Bradis")
+    check(avatarImg.size == NSSize(width: 30, height: 30) && !avatarImg.isTemplate && avatarImg.tiffRepresentation != nil,
+          "account avatar renders a 30x30 non-template circular CGImage")
+    let acctTitle = makeAccountMenuAttributedTitle(primary: "misha150323@gmail.com", secondary: "misha150323@gmail.com")
+    check(acctTitle.string == "misha150323@gmail.com\nmisha150323@gmail.com",
+          "account menu item uses 2-line attributedTitle so macOS keeps item.image visible")
 
     let hideDockDefaultsSuite = "app.tailbar.tests.hideDock.\(UUID().uuidString)"
     let hideDockDefaults = UserDefaults(suiteName: hideDockDefaultsSuite)!
