@@ -119,6 +119,30 @@ func runInterfaceSelfTests() {
     let hideDockDefaultsSuite = "app.tailbar.tests.hideDock.\(UUID().uuidString)"
     let hideDockDefaults = UserDefaults(suiteName: hideDockDefaultsSuite)!
     defer { hideDockDefaults.removePersistentDomain(forName: hideDockDefaultsSuite) }
+    check(preferredAcceptRoutes(in: hideDockDefaults) == true,
+          "preferredAcceptRoutes defaults to true matching official Tailscale.app")
+    setPreferredAcceptRoutes(false, in: hideDockDefaults)
+    check(preferredAcceptRoutes(in: hideDockDefaults) == false,
+          "explicit user opt-out of Use Tailscale subnets is persisted")
+    let samplePrefs = TSPrefs(
+        ExitNodeID: nil,
+        ExitNodeAllowLANAccess: true,
+        AdvertiseRoutes: nil,
+        RouteAll: false,
+        CorpDNS: false,
+        ShieldsUp: true,
+        WantRunning: true,
+        LoggedOut: false
+    )
+    let atomicResetArgs = tailscaleUpResetArgs(prefs: samplePrefs, exitNodeTarget: "100.93.94.106", acceptRoutes: true)
+    check(atomicResetArgs == [
+        "up", "--reset", "--accept-routes=true",
+        "--accept-dns=false", "--shields-up=true",
+        "--exit-node=100.93.94.106", "--exit-node-allow-lan-access=true"
+    ], "tailscaleUpResetArgs passes --accept-routes=true and preserved prefs atomically inside up --reset")
+    let optedOutResetArgs = tailscaleUpResetArgs(prefs: samplePrefs, exitNodeTarget: nil, acceptRoutes: false)
+    check(optedOutResetArgs.contains("--accept-routes=false") && !optedOutResetArgs.contains("--accept-routes=true"),
+          "tailscaleUpResetArgs respects explicit user opt-out of subnet routes")
     check(TailbarPreferences.hideDockWhenClosed(in: hideDockDefaults),
           "hideDockWhenClosed defaults to true so the app stays accessory")
     TailbarPreferences.hideDockWhenClosedSet(false, in: hideDockDefaults)

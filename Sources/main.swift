@@ -1182,34 +1182,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let prefsBefore = currentPrefs
         let statusBefore = currentStatus
         let exitNodeTargetBefore = exitNodeTarget(of: statusBefore)
+        let wantAcceptRoutes = preferredAcceptRoutes()
+        let resetArgs = tailscaleUpResetArgs(
+            prefs: prefsBefore,
+            exitNodeTarget: exitNodeTargetBefore,
+            acceptRoutes: wantAcceptRoutes
+        )
         DispatchQueue.global(qos: .userInitiated).async {
             DispatchQueue.global(qos: .userInitiated).async { self.pollAndOpenAuthURL() }
-            // bare "up" fails with "requires mentioning all non-default
-            // flags" whenever persisted prefs (accept-routes, exit-node
-            // LAN access, ...) differ from tailscale's own defaults —
-            // which they usually do, since Preferences/exit-node menu
-            // set them via `tailscale set`. --reset sidesteps that instead
-            // of silently failing, but it also resets those prefs to
-            // tailscale's own defaults (accept-routes off, accept-dns on,
-            // shields-up off) — restore whatever the user had before, so
-            // every Connect/Log in doesn't quietly drop subnet routing etc.
-            var (output, code) = runTailscale(["up", "--reset"])
-            // The helper may briefly replace tailscaled when switching between
-            // Direct and Xray route modes. Retry the connect command if the
-            // local socket is momentarily absent instead of showing an error
-            // and leaving the UI stuck in "Updating".
-            var daemonRetries = 0
-            while code != 0 && daemonRetries < 10 &&
-                  (output.contains("dial unix /var/run/tailscaled.socket") ||
-                   output.lowercased().contains("failed to connect to local tailscale daemon")) {
-                Thread.sleep(forTimeInterval: 1.0)
-                daemonRetries += 1
-                (output, code) = runTailscale(["up", "--reset"])
+            // Prefer bare `tailscale up` first: it sets WantRunning without
+            // rewriting any user prefs. Only fall back to an atomic
+            // `up --reset --accept-routes=...` when bare `up` fails (e.g.
+            // login/re-auth or CLI flag mismatch), so `--accept-routes` is
+            // never wiped to `false` on routine connects.
+            func runWithSocketRetry(_ args: [String]) -> (output: String, exitCode: Int32) {
+                var result = runTailscale(args)
+                var daemonRetries = 0
+                while result.exitCode != 0 && daemonRetries < 10 &&
+                      (result.output.contains("dial unix /var/run/tailscaled.socket") ||
+                       result.output.lowercased().contains("failed to connect to local tailscale daemon")) {
+                    Thread.sleep(forTimeInterval: 1.0)
+                    daemonRetries += 1
+                    result = runTailscale(args)
+                }
+                return result
             }
-            // --reset rewrites persisted prefs to Tailscale defaults before it
-            // contacts control, so a failed/logged-out up still leaves
-            // accept-routes=false behind. Always restore the user's prefs.
-            restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore)
+
+            var (output, code) = runWithSocketRetry(["up"])
+            if code == 0 {
+                // Heal stale RouteAll=false left behind by an earlier reset
+                // unless the user explicitly disabled subnet routes.
+                if wantAcceptRoutes, let current = fetchPrefs(), current.RouteAll == false {
+                    runTailscale(["set", "--accept-routes=true"], timeout: 20)
+                }
+            } else {
+                (output, code) = runWithSocketRetry(resetArgs)
+                restorePrefsAfterReset(prefsBefore, exitNodeTarget: exitNodeTargetBefore, acceptRoutes: wantAcceptRoutes)
+            }
             if code != 0 {
                 DispatchQueue.main.async { self.showConnectError(output) }
             }
@@ -1371,6 +1380,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch key {
             case "accept-routes":
                 let newVal = !(prefs?.RouteAll == true)
+                setPreferredAcceptRoutes(newVal)
                 runTailscale(["set", "--accept-routes=\(newVal)"])
             case "accept-dns":
                 let newVal = !(prefs?.CorpDNS == true)

@@ -118,38 +118,60 @@ func exitNodeTarget(of status: TSStatus?) -> String? {
     return exitID
 }
 
-/// `up --reset` flattens prefs to Tailscale's defaults: put back what the user had.
-func restorePrefsAfterReset(_ prefs: TSPrefs?, exitNodeTarget: String?) {
-    // Subnet routes (home/office LANs) should just always be accepted on
-    // this device — don't rely on "whatever it was right before this
-    // connect" since --reset can itself have already flattened that to
-    // false on a prior cycle, which then never recovers. accept-dns and
-    // shields-up still follow whatever the user had explicitly set.
-    var restoreArgs = ["--accept-routes=true"]
+let tailbarAcceptRoutesPreferenceKey = "TailbarUserDisabledAcceptRoutes"
+
+func preferredAcceptRoutes(in defaults: UserDefaults = .standard) -> Bool {
+    !defaults.bool(forKey: tailbarAcceptRoutesPreferenceKey)
+}
+
+func setPreferredAcceptRoutes(_ enabled: Bool, in defaults: UserDefaults = .standard) {
+    defaults.set(!enabled, forKey: tailbarAcceptRoutesPreferenceKey)
+}
+
+/// Builds an atomic `tailscale up --reset ...` invocation that preserves
+/// subnet-route, DNS, shields-up, and exit-node prefs in the same command so
+/// `--accept-routes` is never transiently flattened to `false`.
+func tailscaleUpResetArgs(prefs: TSPrefs?,
+                          exitNodeTarget: String?,
+                          acceptRoutes: Bool = preferredAcceptRoutes()) -> [String] {
+    var args = ["up", "--reset", "--accept-routes=\(acceptRoutes)"]
+    if let prefs = prefs {
+        if prefs.CorpDNS == false { args.append("--accept-dns=false") }
+        if prefs.ShieldsUp == true { args.append("--shields-up=true") }
+    }
+    if let target = exitNodeTarget, !target.isEmpty {
+        let allowLAN = prefs?.ExitNodeAllowLANAccess == true
+        args.append("--exit-node=\(target)")
+        args.append("--exit-node-allow-lan-access=\(allowLAN)")
+    }
+    return args
+}
+
+/// Safety-net restore after `up --reset` in case `up` failed mid-way or a
+/// localapi race left prefs out of sync. Respects an explicit user opt-out of
+/// subnet routes while keeping `--accept-routes=true` by default (matching
+/// official Tailscale.app).
+func restorePrefsAfterReset(_ prefs: TSPrefs?,
+                            exitNodeTarget: String?,
+                            acceptRoutes: Bool = preferredAcceptRoutes()) {
+    var restoreArgs = ["--accept-routes=\(acceptRoutes)"]
     if let prefs = prefs {
         if prefs.CorpDNS == false { restoreArgs.append("--accept-dns=false") }
         if prefs.ShieldsUp == true { restoreArgs.append("--shields-up=true") }
     }
-    // `up --reset` intentionally clears the exit-node preference. Restore it
-    // in the same `tailscale set` call so both subnet routes and exit-node
-    // state are applied atomically.
-    if let target = exitNodeTarget {
+    if let target = exitNodeTarget, !target.isEmpty {
         let allowLAN = prefs?.ExitNodeAllowLANAccess == true
         restoreArgs.append("--exit-node=\(target)")
         restoreArgs.append("--exit-node-allow-lan-access=\(allowLAN)")
     }
-    // A connect may have just brought the daemon up; localapi can briefly be
-    // busy. Retry instead of silently leaving RouteAll=false (which triggers
-    // the "peers advertise routes but --accept-routes is false" warning).
     for attempt in 0..<3 {
         let (_, code) = runTailscale(["set"] + restoreArgs, timeout: 20)
         if code == 0 {
-            if let current = fetchPrefs(), current.RouteAll == true { return }
+            if let current = fetchPrefs(), current.RouteAll == acceptRoutes { return }
         }
         if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
     }
-    // Last resort: at least keep subnet routes enabled.
-    runTailscale(["set", "--accept-routes=true"], timeout: 20)
+    runTailscale(["set", "--accept-routes=\(acceptRoutes)"], timeout: 20)
 }
 
 extension AppDelegate {
@@ -374,14 +396,24 @@ extension AppDelegate {
     }
 
     /// `down` keeps prefs, exit node included, so a bare `up` (which only sets
-    /// WantRunning) restores the previous state. Fall back to `up --reset`.
+    /// WantRunning) restores the previous state. Fall back to an atomic
+    /// `up --reset --accept-routes=...` if bare `up` fails.
     func bringTailscaleUp(restoring snapshot: ReconnectSnapshot) -> (ok: Bool, output: String) {
+        let wantAcceptRoutes = preferredAcceptRoutes()
         let plain = runTailscale(["up"])
-        if plain.exitCode == 0 { return (true, plain.output) }
-        let reset = runTailscale(["up", "--reset"])
-        // --reset flattens local prefs even when the subsequent up fails
-        // (e.g. logged out or proxy unavailable), so restore them always.
-        restorePrefsAfterReset(snapshot.prefs, exitNodeTarget: snapshot.exitNodeTarget)
+        if plain.exitCode == 0 {
+            if wantAcceptRoutes, let current = fetchPrefs(), current.RouteAll == false {
+                runTailscale(["set", "--accept-routes=true"], timeout: 20)
+            }
+            return (true, plain.output)
+        }
+        let reset = runTailscale(tailscaleUpResetArgs(
+            prefs: snapshot.prefs,
+            exitNodeTarget: snapshot.exitNodeTarget,
+            acceptRoutes: wantAcceptRoutes
+        ))
+        // Ensure prefs are consistent even if `up --reset` failed mid-way.
+        restorePrefsAfterReset(snapshot.prefs, exitNodeTarget: snapshot.exitNodeTarget, acceptRoutes: wantAcceptRoutes)
         guard reset.exitCode == 0 else { return (false, reset.output.isEmpty ? plain.output : reset.output) }
         return (true, reset.output)
     }
