@@ -30,6 +30,12 @@ stuck_polls=0
 healthy_polls=0
 stuck_restarts=0
 last_stuck_restart=0
+last_external_log=0
+
+CONFLICTING_BREW_LABELS=(
+  sh.brew.tailscale
+  homebrew.mxcl.tailscale
+)
 
 log() {
   echo "$(date '+%F %T') [tailbar-wrapper] $*"
@@ -112,6 +118,42 @@ current_binary_target() {
   /usr/bin/readlink "$BREW_LINK" 2>/dev/null || /usr/bin/stat -f '%i:%m' "$TAILSCALED" 2>/dev/null || true
 }
 
+external_tailscaled_running() {
+  local pids pid
+  pids="$(/usr/bin/pgrep -x tailscaled 2>/dev/null || true)"
+  [ -n "$pids" ] || return 1
+  for pid in $pids; do
+    if [ -z "$child_pid" ] || [ "$pid" != "$child_pid" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+reclaim_conflicting_brew_daemon() {
+  local label plist unloaded=0
+  for label in "${CONFLICTING_BREW_LABELS[@]}"; do
+    plist="/Library/LaunchDaemons/${label}.plist"
+    if /bin/launchctl print "system/${label}" >/dev/null 2>&1 || [ -e "$plist" ] || [ -L "$plist" ]; then
+      log "unloading conflicting Homebrew LaunchDaemon ${label} so Tailbar owns tailscaled"
+      /bin/launchctl bootout system "$plist" >/dev/null 2>&1 || \
+        /bin/launchctl bootout "system/${label}" >/dev/null 2>&1 || true
+      /bin/launchctl disable "system/${label}" >/dev/null 2>&1 || true
+      if [ -e "$plist" ] || [ -L "$plist" ]; then
+        rm -f "$plist" 2>/dev/null || true
+      fi
+      unloaded=1
+    fi
+  done
+  if [ "$unloaded" = "1" ]; then
+    local waited=0
+    while [ "$waited" -lt 10 ] && external_tailscaled_running; do
+      sleep 0.5
+      waited=$((waited + 1))
+    done
+  fi
+}
+
 start_child() {
   local route_mode="${1:-direct}"
   unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy
@@ -154,6 +196,22 @@ while true; do
 
   if [ -z "$child_pid" ] || ! kill -0 "$child_pid" 2>/dev/null; then
     stop_child
+    if external_tailscaled_running; then
+      reclaim_conflicting_brew_daemon
+    fi
+    if external_tailscaled_running; then
+      # Never spawn a second tailscaled while another one holds the socket:
+      # a crashing tailscaled initializes darwinConfigurator before failing
+      # safesocket.Listen and wipes macOS DNS (100.100.100.100) on exit.
+      now=$(date +%s)
+      if [ $((now - last_external_log)) -ge 60 ]; then
+        log "another tailscaled is already running; waiting instead of spawning a duplicate"
+        last_external_log=$now
+      fi
+      sleep 15
+      continue
+    fi
+    last_external_log=0
     start_child "$route_mode"
     sleep 5
     continue

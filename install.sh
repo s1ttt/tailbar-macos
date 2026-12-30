@@ -9,6 +9,7 @@ HELPER_PLIST="/Library/LaunchDaemons/${HELPER_LABEL}.plist"
 LEGACY_LAUNCHD_LABELS=(
   app.tailbar.tailscaled-wrapper
   app.tailbar.route-watchdog
+  sh.brew.tailscale
   homebrew.mxcl.tailscale
   local.tailscale-watchdog
   app.tailnetbridge.tailscaled-wrapper
@@ -16,10 +17,21 @@ LEGACY_LAUNCHD_LABELS=(
   app.tailbar.helperd
 )
 
+LEGACY_USER_LAUNCHD_LABELS=(
+  sh.brew.tailscale
+  homebrew.mxcl.tailscale
+)
+
 legacy_services_present() {
   local label plist
   for label in "${LEGACY_LAUNCHD_LABELS[@]}"; do
     plist="/Library/LaunchDaemons/$label.plist"
+    if [ -e "$plist" ] || [ -L "$plist" ]; then
+      return 0
+    fi
+  done
+  for label in "${LEGACY_USER_LAUNCHD_LABELS[@]}"; do
+    plist="$HOME/Library/LaunchAgents/$label.plist"
     if [ -e "$plist" ] || [ -L "$plist" ]; then
       return 0
     fi
@@ -46,6 +58,17 @@ migrate_legacy_services() {
     if [ -e "$plist" ] || [ -L "$plist" ]; then
       sudo rm -f "$plist"
       echo "Removed legacy LaunchDaemon $label"
+    fi
+  done
+  local uid
+  uid="$(id -u)"
+  for label in "${LEGACY_USER_LAUNCHD_LABELS[@]}"; do
+    plist="$HOME/Library/LaunchAgents/$label.plist"
+    launchctl bootout "gui/$uid" "$plist" 2>/dev/null || \
+      launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+    if [ -e "$plist" ] || [ -L "$plist" ]; then
+      rm -f "$plist"
+      echo "Removed legacy LaunchAgent $label"
     fi
   done
   sudo rm -f \

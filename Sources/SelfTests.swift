@@ -336,6 +336,36 @@ func runInterfaceSelfTests() {
           "missing default route with no active Xray tunnel triggers repair")
     check(autoRepairAction(for: [.conflictingTailscale("utun0")], xrayTunnelActive: false) == .none,
           "conflicting Tailscale client is warning-only")
+    let officeDNS = "DNS configuration\n\nresolver #1\n  nameserver[0] : 10.1.30.1\n  if_index : 11 (en0)\n"
+    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: vpnIfconfig, dns: officeDNS, tailscaleState: "Running",
+                          exitNodeActive: true, corpDNSEnabled: true) == [.missingExitNodeDNS],
+          "exit node active without 100.100.100.100 in scutil --dns is flagged as missingExitNodeDNS")
+    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: vpnIfconfig, dns: tailscaleDNS, tailscaleState: "Running",
+                          exitNodeActive: true, corpDNSEnabled: true).isEmpty,
+          "exit node active with 100.100.100.100 in scutil --dns is healthy")
+    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: vpnIfconfig, dns: officeDNS, tailscaleState: "Running",
+                          exitNodeActive: true, corpDNSEnabled: false).isEmpty,
+          "exit node with CorpDNS disabled does not flag missingExitNodeDNS")
+    check(diagnoseNetwork(netstat: vpnRoutes, ifconfig: vpnIfconfig, dns: officeDNS, tailscaleState: "Running",
+                          exitNodeActive: false, corpDNSEnabled: true).isEmpty,
+          "normal Tailscale without exit node does not require 100.100.100.100 as primary resolver")
+    check(autoRepairAction(for: [.missingExitNodeDNS], xrayTunnelActive: true) == .reconnectTailscale,
+          "missingExitNodeDNS reconnects Tailscale without toggling Wi-Fi")
+    check(competingTailscaleDaemonLabel(helperInstalled: true, activeBrewLabels: ["sh.brew.tailscale"]) == "sh.brew.tailscale",
+          "detects competing Homebrew sh.brew.tailscale daemon alongside Tailbar helper")
+    check(competingTailscaleDaemonLabel(helperInstalled: false, activeBrewLabels: ["sh.brew.tailscale"]) == nil,
+          "does not flag Homebrew daemon when Tailbar helper is not installed")
+    check(diagnoseNetwork(netstat: plainWiFi, ifconfig: wifiIfconfig, dns: officeDNS, tailscaleState: "Running",
+                          competingBrewDaemon: "sh.brew.tailscale") == [.competingTailscaleDaemon("sh.brew.tailscale")],
+          "reports competing Homebrew LaunchDaemon as a network diagnostic problem")
+    check(autoRepairAction(for: [.competingTailscaleDaemon("sh.brew.tailscale")], xrayTunnelActive: false) == .none,
+          "competing Homebrew daemon is warning-only")
+    let helperRestartCmd = daemonRestartShellCommand(helperInstalled: true)
+    check(helperRestartCmd == "launchctl kickstart -k system/app.tailbar.helperd" && !helperRestartCmd.contains("brew services"),
+          "daemon restart with Tailbar helper kickstarts app.tailbar.helperd and never runs brew services")
+    let brewRestartCmd = daemonRestartShellCommand(helperInstalled: false)
+    check(brewRestartCmd.contains("system/sh.brew.tailscale") && brewRestartCmd.contains("system/homebrew.mxcl.tailscale"),
+          "standalone Homebrew daemon restart checks both sh.brew.tailscale and homebrew.mxcl.tailscale")
     let dualTailscaleIfconfig = "en0: flags=8863<UP> mtu 1500\n\tinet 192.0.2.10 netmask 0xffffff00\nutun0: flags=8051<UP> mtu 1280\n\tinet 100.106.98.105 --> 100.106.98.105\nutun5: flags=8051<UP> mtu 1280\n\tinet 100.66.26.29 --> 100.66.26.29\n"
     check(conflictingTailscaleTunnel(ifconfig: dualTailscaleIfconfig, selfIPs: ["100.66.26.29"], tailscaleState: "Running") == "utun0",
           "detects second active Tailscale CGNAT tunnel alongside Homebrew tailscaled")

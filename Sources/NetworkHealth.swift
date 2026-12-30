@@ -16,7 +16,9 @@ enum NetworkProblem: Equatable {
     case noPrimaryRoute
     case deadTunnelRoute(String)
     case staleTailscaleDNS
+    case missingExitNodeDNS
     case conflictingTailscale(String)
+    case competingTailscaleDaemon(String)
     case exitNodeUnreachable
     case noInternet
 
@@ -25,7 +27,9 @@ enum NetworkProblem: Equatable {
         case .noPrimaryRoute: return "Wi-Fi is up but there is no default route"
         case .deadTunnelRoute(let iface): return "Traffic is routed into a dead tunnel (\(iface))"
         case .staleTailscaleDNS: return "DNS still points at Tailscale, which is stopped"
+        case .missingExitNodeDNS: return "Exit node is active, but macOS DNS is not using Tailscale (100.100.100.100)"
         case .conflictingTailscale(let iface): return "Another Tailscale client is active on \(iface)"
+        case .competingTailscaleDaemon(let label): return "Competing Homebrew daemon (\(label)) is running alongside Tailbar"
         case .exitNodeUnreachable: return "The exit node does not answer"
         case .noInternet: return "No internet although Wi-Fi is up"
         }
@@ -51,14 +55,14 @@ func autoRepairAction(for problems: [NetworkProblem], xrayTunnelActive: Bool) ->
         switch problem {
         case .noPrimaryRoute, .deadTunnelRoute, .staleTailscaleDNS:
             return true
-        case .conflictingTailscale, .exitNodeUnreachable, .noInternet:
+        case .missingExitNodeDNS, .conflictingTailscale, .competingTailscaleDaemon, .exitNodeUnreachable, .noInternet:
             return false
         }
     }
     if brokenLocal {
         return xrayTunnelActive ? .none : .repairNetwork
     }
-    if problems.contains(.exitNodeUnreachable) {
+    if problems.contains(.exitNodeUnreachable) || problems.contains(.missingExitNodeDNS) {
         return .reconnectTailscale
     }
     return .none
@@ -154,9 +158,37 @@ func conflictingTailscaleTunnel(ifconfig: String, selfIPs: [String], tailscaleSt
     return nil
 }
 
+let competingBrewTailscaleLabels = [
+    "sh.brew.tailscale",
+    "homebrew.mxcl.tailscale",
+]
+
+func competingTailscaleDaemonLabel(helperInstalled: Bool, activeBrewLabels: [String]) -> String? {
+    guard helperInstalled else { return nil }
+    return activeBrewLabels.first
+}
+
+private func activeCompetingBrewDaemonLabels() -> [String] {
+    var active: [String] = []
+    for label in competingBrewTailscaleLabels {
+        let output = commandOutput("/bin/launchctl", ["print", "system/\(label)"])
+        if output.contains("state = running") || output.contains("pid = ") {
+            active.append(label)
+        }
+    }
+    return active
+}
+
 /// Local, side-effect-free checks on routes and DNS. `tailscaleState` is nil
 /// when the daemon could not be asked.
-func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleState: String?, selfIPs: [String] = []) -> [NetworkProblem] {
+func diagnoseNetwork(netstat: String,
+                     ifconfig: String,
+                     dns: String,
+                     tailscaleState: String?,
+                     selfIPs: [String] = [],
+                     exitNodeActive: Bool = false,
+                     corpDNSEnabled: Bool = true,
+                     competingBrewDaemon: String? = nil) -> [NetworkProblem] {
     let live = liveInterfaces(ifconfig: ifconfig)
     var problems: [NetworkProblem] = []
 
@@ -181,13 +213,21 @@ func diagnoseNetwork(netstat: String, ifconfig: String, dns: String, tailscaleSt
         problems.append(.deadTunnelRoute(dead))
     }
 
-    if let server = primaryNameserver(scutilDNS: dns) {
+    let trimmedDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
+    let server = primaryNameserver(scutilDNS: dns)
+    if let server = server {
         if server == "100.100.100.100", let state = tailscaleState, !["Running", "Starting"].contains(state) {
             problems.append(.staleTailscaleDNS)
         }
     }
+    if tailscaleState == "Running", exitNodeActive, corpDNSEnabled, !trimmedDNS.isEmpty, server != "100.100.100.100" {
+        problems.append(.missingExitNodeDNS)
+    }
     if let conflict = conflictingTailscaleTunnel(ifconfig: ifconfig, selfIPs: selfIPs, tailscaleState: tailscaleState) {
         problems.append(.conflictingTailscale(conflict))
+    }
+    if let brewDaemon = competingBrewDaemon {
+        problems.append(.competingTailscaleDaemon(brewDaemon))
     }
     return problems
 }
@@ -245,8 +285,21 @@ extension AppDelegate {
         report.xrayTunnelActive = xrayTunnelPresent(ifconfig: ifconfig)
         guard report.uplink else { return report }
         let selfIPs = status?.selfNode?.TailscaleIPs ?? []
-        report.problems = diagnoseNetwork(netstat: netstat, ifconfig: ifconfig, dns: dns,
-                                          tailscaleState: status?.backendState, selfIPs: selfIPs)
+        let activeExitNode = status?.backendState == "Running" && exitNodeTarget(of: status) != nil
+        let corpDNSEnabled = activeExitNode ? (fetchPrefs()?.CorpDNS ?? true) : true
+        let helperInstalled = FileManager.default.fileExists(atPath: TailbarHelperService.daemonPlistPath)
+        let competingBrew = competingTailscaleDaemonLabel(
+            helperInstalled: helperInstalled,
+            activeBrewLabels: helperInstalled ? activeCompetingBrewDaemonLabels() : []
+        )
+        report.problems = diagnoseNetwork(netstat: netstat,
+                                          ifconfig: ifconfig,
+                                          dns: dns,
+                                          tailscaleState: status?.backendState,
+                                          selfIPs: selfIPs,
+                                          exitNodeActive: activeExitNode,
+                                          corpDNSEnabled: corpDNSEnabled,
+                                          competingBrewDaemon: competingBrew)
         report.probed = probe
         let localBroken = report.problems.contains {
             switch $0 {

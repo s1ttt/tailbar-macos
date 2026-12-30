@@ -133,12 +133,24 @@ func runBrew(_ args: [String], noAutoUpdate: Bool = false, timeout: TimeInterval
     return (String(data: data, encoding: .utf8) ?? "", process.terminationStatus)
 }
 
+/// Builds the privileged shell command used to restart the tailscaled daemon.
+/// When Tailbar's single root helper (`app.tailbar.helperd`) is installed, we
+/// kickstart it directly and NEVER fall through to `brew services restart
+/// tailscale`, which would install a competing `sh.brew.tailscale` daemon.
+func daemonRestartShellCommand(helperInstalled: Bool) -> String {
+    if helperInstalled {
+        return "launchctl kickstart -k system/\(TailbarHelperService.daemonLabel)"
+    }
+    return "launchctl kickstart -k system/sh.brew.tailscale 2>/dev/null || launchctl kickstart -k system/homebrew.mxcl.tailscale 2>/dev/null || /opt/homebrew/bin/brew services restart tailscale"
+}
+
 /// Fallback when the user runs plain `brew services` (or an older wrapper that
 /// does not auto-reload on symlink change): asks macOS for administrator
 /// authorization once to kickstart the root tailscaled LaunchDaemon.
 @discardableResult
 func restartDaemonWithAdminPrompt() -> (output: String, exitCode: Int32) {
-    let shell = "launchctl kickstart -k system/app.tailbar.tailscaled-wrapper 2>/dev/null || launchctl kickstart -k system/homebrew.mxcl.tailscale 2>/dev/null || /opt/homebrew/bin/brew services restart tailscale"
+    let helperInstalled = FileManager.default.fileExists(atPath: TailbarHelperService.daemonPlistPath)
+    let shell = daemonRestartShellCommand(helperInstalled: helperInstalled)
     let script = "do shell script \"\(shell)\" with administrator privileges"
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
