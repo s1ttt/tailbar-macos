@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.13.2 — atomic subnet routes, Homebrew `sh.brew.tailscale` conflict fix & exit-node DNS health (2026-12-30)
+
+- **Atomic `--accept-routes` on connect and wake:** tries plain `tailscale up`
+  first without resetting saved prefs, and passes `--accept-routes` plus
+  preserved prefs atomically inside `tailscale up --reset ...` whenever a reset
+  is needed. Explicit user opt-out of *Use Tailscale subnets* is persisted and
+  respected.
+- **Prevent `sh.brew.tailscale` conflict from clobbering macOS DNS:**
+  - `install.sh` and `install-release.sh` now unload and remove Homebrew's
+    renamed `sh.brew.tailscale` LaunchDaemon (and user-level LaunchAgents).
+  - `DaemonUpdate.swift` kickstarts `system/app.tailbar.helperd` directly when
+    Tailbar's root helper is installed and never falls through to
+    `brew services restart tailscale`.
+  - `tailscaled-wrapper.sh` reclaims conflicting `sh.brew.tailscale` /
+    `homebrew.mxcl.tailscale` LaunchDaemons and refuses to spawn a duplicate
+    `tailscaled` if another process already holds `/var/run/tailscaled.socket`
+    (preventing repeated `darwinConfigurator` teardowns that wiped macOS
+    `100.100.100.100` DNS and bloated logs).
+- **Exit-node DNS & competing daemon health checks:** `NetworkHealth` now
+  detects `.missingExitNodeDNS` (exit node active with `CorpDNS` enabled while
+  `scutil --dns` lacks `100.100.100.100`, triggering a Tailscale reconnect) and
+  warns about `.competingTailscaleDaemon`.
+- **Tests:** all app/Xray/updater self-tests and watchdog routing checks pass.
+  Version `0.13.2` (build `26`).
+
 ## 0.13.1 — menu bar quick Exit Node toggle, account avatar, live updates and window frame fix (2026-12-29)
 
 - **Quick Exit Node toggle in the menu bar:** added a compact `Exit Node`
